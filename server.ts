@@ -3092,7 +3092,8 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
-  const isProd = process.env.NODE_ENV === 'production';
+  const isCompiledServer = Boolean(process.argv[1]?.endsWith('server.js'));
+  const isProd = process.env.NODE_ENV === 'production' || isCompiledServer;
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
