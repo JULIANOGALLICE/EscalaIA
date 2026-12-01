@@ -74,6 +74,12 @@ export default function App() {
     try {
       const wk = targetWeek || weekStart;
       const res = await fetch(`/api/bootstrap?week_start=${encodeURIComponent(wk)}`);
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error(
+          'O servidor da API (Express/SQLite) não respondeu em /api/bootstrap — o endereço está servindo apenas os arquivos estáticos (HTML). Na VPS, inicie a aplicação pelo servidor Node (NODE_ENV=production npm start) em vez de servir apenas a pasta dist/ ou vite preview.'
+        );
+      }
       if (!res.ok) throw new Error('Falha ao carregar dados do banco SQLite.');
       const data = await res.json();
       setCartorioName(data.cartorio_name);

@@ -1,7 +1,8 @@
-import express, { Request, Response, NextFunction } from 'express';
-import { createServer as createViteServer } from 'vite';
+import express from 'express';
+import type { Request, Response, NextFunction } from 'express';
 import Database from 'better-sqlite3';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
+import fs from 'fs';
 import path from 'path';
 import dotenv from 'dotenv';
 
@@ -10,7 +11,9 @@ dotenv.config();
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
-const dbPath = path.resolve(process.cwd(), 'cartorio_escala.db');
+const dbPath = process.env.DB_PATH
+  ? path.resolve(process.env.DB_PATH)
+  : path.resolve(process.cwd(), 'cartorio_escala.db');
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -3079,25 +3082,37 @@ app.post('/api/admin/restore', verifyAdminPassword, (req: Request, res: Response
   }
 });
 
+// Ensure unknown /api/* routes always return JSON (never index.html)
+app.use('/api', (_req: Request, res: Response) => {
+  res.status(404).json({ error: 'Rota da API não encontrada.' });
+});
+
 // Vite middleware in development, or static serving in production
 async function startServer() {
-  const PORT = 3000;
-  if (process.env.NODE_ENV !== 'production') {
+  const PORT = Number(process.env.PORT) || 3000;
+  const distPath = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const isProd = process.env.NODE_ENV === 'production';
+
+  if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
+    if (!fs.existsSync(distIndexPath)) {
+      console.warn(`Aviso: ${distIndexPath} não encontrado. Execute "npm run build" antes de iniciar em produção.`);
+    }
     app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`EscalaTabelionato Server running on http://0.0.0.0:${PORT}`);
+    console.log(`EscalaTabelionato Server running on http://0.0.0.0:${PORT} (${isProd ? 'production' : 'development'})`);
   });
 }
 
