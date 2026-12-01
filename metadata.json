@@ -1,0 +1,6 @@
+{
+  "name": "EscalaTabelionato — Gestão Inteligente de Escalas para Cartórios",
+  "description": "Sistema inteligente de gestão de escalas, rodízio cíclico de folgas, assistência intersetorial, férias e distribuição por IA para cartórios e tabelionatos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
