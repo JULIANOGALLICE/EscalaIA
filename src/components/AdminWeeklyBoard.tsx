@@ -36,6 +36,8 @@ import {
   CheckCircle2,
   Columns3,
   Trash2,
+  Play,
+  CalendarOff,
 } from 'lucide-react';
 
 type BoardPeriodMode = 'SEMANAL' | 'ARRASTAR' | 'MENSAL';
@@ -567,6 +569,32 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
     }
   };
 
+  const handleGenerateWeek = async () => {
+    if (!isAdminUnlocked) {
+      onRequireAuth();
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await fetch('/api/schedule/generate-week', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-password': adminPassword,
+        },
+        body: JSON.stringify({ week_start: schedule.week_start }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erro ao gerar escala da semana.');
+      showToast(data.message || 'Escala da semana gerada com sucesso.');
+      onRefresh();
+    } catch (err: any) {
+      showToast(err.message || 'Erro ao gerar escala da semana.', 'error');
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Primary Schedule Builder Header: Switch between Weekly Builder & Monthly Builder */}
@@ -789,8 +817,9 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
             </div>
           )}
 
-          {/* LIVE INTERACTIVE WEEKLY SUMMARY PANEL (Resumo da Semana) */}
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">
+          {/* LIVE INTERACTIVE WEEKLY SUMMARY PANEL (Resumo da Semana — only when schedule exists) */}
+          {schedule.is_scheduled && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden no-print">
             {/* Summary Header with Collapse Toggle */}
             <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-3">
@@ -1066,6 +1095,7 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Feedback Toast */}
           {feedbackToast && (
@@ -1129,16 +1159,31 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
 
                 {/* Quick Utility Actions */}
                 <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={actionBusy}
-                    onClick={() => handleShiftCycleStep(1)}
-                    title="Avança imediatamente o dia de folga de toda a equipe (+1 dia)"
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <FastForward className="w-3.5 h-3.5" />
-                    Girar Ciclo
-                  </button>
+                  {(!schedule.is_scheduled || schedule.scheduled_days_count < schedule.open_days_count) && (
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={handleGenerateWeek}
+                      title="Comandar a geração da escala desta semana pelo ciclo automático"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      {schedule.is_scheduled ? 'Completar Semana' : 'Gerar Escala da Semana'}
+                    </button>
+                  )}
+
+                  {schedule.is_scheduled && (
+                    <button
+                      type="button"
+                      disabled={actionBusy}
+                      onClick={() => handleShiftCycleStep(1)}
+                      title="Avança imediatamente o dia de folga de toda a equipe (+1 dia)"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <FastForward className="w-3.5 h-3.5" />
+                      Girar Ciclo
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -1199,6 +1244,7 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
               </div>
 
               {/* Row 2 of Board Toolbar: Commercial Quick-Edit Interaction Modes + Search/Grouping */}
+              {schedule.is_scheduled && (
               <div className="pt-3 border-t border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
                 {/* Interaction Tool Selector */}
                 <div className="flex flex-wrap items-center gap-2">
@@ -1350,8 +1396,10 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Contextual Instruction Bar for Active Tool */}
+              {schedule.is_scheduled && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
                 <div>
                   {editTool === 'DETAIL' &&
@@ -1401,9 +1449,74 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                   )}
                 </div>
               </div>
+              )}
             </div>
 
-            {/* Weekly Schedule Table */}
+            {/* Empty State when Weekly Schedule has NOT been generated/commanded yet */}
+            {!schedule.is_scheduled ? (
+              <div className="px-6 py-12 text-center space-y-5">
+                <div className="w-11 h-11 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 mx-auto flex items-center justify-center">
+                  <CalendarOff className="w-5 h-5" />
+                </div>
+                <div className="max-w-lg mx-auto space-y-1.5">
+                  <h2 className="text-base font-bold text-slate-900">
+                    Nenhuma escala gerada para {schedule.days[0]?.short_date} a {schedule.days[5]?.short_date}
+                  </h2>
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    A escala desta semana está limpa e só será montada após o seu comando. Escolha abaixo gerar pelo ciclo rotativo (Seg–Sáb) ou solicitar a montagem inteligente pela IA.
+                  </p>
+                </div>
+
+                {/* Informative Holidays / Vacations preview for this week */}
+                {(schedule.summary.total_holidays_in_week > 0 || schedule.summary.employees_on_vacation > 0) && (
+                  <div className="max-w-lg mx-auto flex flex-wrap items-center justify-center gap-2 text-xs text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-4 py-2.5">
+                    {schedule.days
+                      .filter((d) => d.is_holiday)
+                      .map((d) => (
+                        <span key={d.date_str} className="text-sky-800 font-medium">
+                          Feriado: {d.short_date} ({d.holiday_name})
+                        </span>
+                      ))}
+                    {schedule.summary.employees_on_vacation > 0 && (
+                      <span className="text-amber-800 font-medium">
+                        {schedule.summary.employees_on_vacation} colaborador(es) de férias nesta semana
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={handleGenerateWeek}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {!isAdminUnlocked && <Lock className="w-3.5 h-3.5" />}
+                    <Play className="w-3.5 h-3.5" />
+                    Gerar Escala da Semana (Ciclo)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiLoading}
+                    onClick={() => {
+                      if (!isAdminUnlocked) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setShowAiPanel(true);
+                      onRunAiDistribution(customAiGoal);
+                    }}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {!isAdminUnlocked && <Lock className="w-3.5 h-3.5" />}
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {aiLoading ? 'Montando com IA...' : 'Montar Semana com IA'}
+                  </button>
+                </div>
+              </div>
+            ) : (
+            /* Weekly Schedule Table */
             <div className="overflow-x-auto print-table-wrap">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -1483,6 +1596,8 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                                 >
                                   {metric?.is_holiday ? (
                                     <span className="text-sky-800 font-semibold">Feriado</span>
+                                  ) : metric?.status === 'SEM_ESCALA' ? (
+                                    <span className="text-slate-400 font-normal">Sem escala</span>
                                   ) : metric ? (
                                     <div className="flex items-center justify-between gap-1">
                                       <span
@@ -1597,6 +1712,7 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
 
                                 const targetSector = sectorMap.get(assign.assigned_sector_id);
                                 const isHoliday = day.is_holiday || assign.status === 'FERIADO';
+                                const isUnscheduled = assign.status === 'SEM_ESCALA';
                                 const isOff =
                                   assign.status === 'FOLGA_CICLO' || assign.status === 'FOLGA_TROCADA';
                                 const isVac = assign.status === 'FERIAS';
@@ -1624,6 +1740,8 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                                           ? 'ring-2 ring-violet-600 border-violet-600 bg-violet-50'
                                           : isHoliday
                                           ? 'bg-sky-50 border-sky-200 text-sky-900 cursor-default'
+                                          : isUnscheduled
+                                          ? 'bg-slate-50/60 border-dashed border-slate-200 text-slate-400 hover:border-slate-400 hover:text-slate-700'
                                           : isOff
                                           ? 'bg-slate-100 border-slate-300 hover:border-slate-900 text-slate-800'
                                           : isVac
@@ -1633,7 +1751,7 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                                           : 'bg-white hover:bg-slate-50'
                                       }`}
                                       style={
-                                        !isSwapSelected && !isHoliday && !isOff && !isVac
+                                        !isSwapSelected && !isHoliday && !isUnscheduled && !isOff && !isVac
                                           ? {
                                               backgroundColor: assign.is_assistance
                                                 ? `${targetSector?.color_hex}15`
@@ -1650,6 +1768,13 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                                           <div className="font-bold text-[11px] text-sky-900">FERIADO</div>
                                           <div className="text-[10px] text-sky-700 mt-0.5 truncate">
                                             Serventia Fechada
+                                          </div>
+                                        </>
+                                      ) : isUnscheduled ? (
+                                        <>
+                                          <div className="font-semibold text-[11px] text-slate-400">SEM ESCALA</div>
+                                          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+                                            Clique para alocar
                                           </div>
                                         </>
                                       ) : isOff ? (
@@ -1770,6 +1895,7 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                 </tbody>
               </table>
             </div>
+            )}
           </div>
 
           {/* Detail Modal for Manual Cell Allocation */}

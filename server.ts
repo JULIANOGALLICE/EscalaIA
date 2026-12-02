@@ -99,6 +99,12 @@ function initDatabase() {
       type TEXT NOT NULL DEFAULT 'FERIADO_NACIONAL',
       notes TEXT NOT NULL DEFAULT ''
     );
+
+    CREATE TABLE IF NOT EXISTS scheduled_days (
+      date_str TEXT PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'MANUAL',
+      created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    );
   `);
 
   // Seed default settings
@@ -400,8 +406,44 @@ function getCyclicDayOff(baseDayOffIndex: number, weekOffset: number): number {
   return ((baseDayOffIndex + weekOffset) % 6 + 6) % 6;
 }
 
+function markDateAsScheduled(dateStr: string, source = 'MANUAL') {
+  db.prepare(`
+    INSERT INTO scheduled_days (date_str, source)
+    VALUES (?, ?)
+    ON CONFLICT(date_str) DO UPDATE SET source = excluded.source
+  `).run(dateStr, source);
+}
+
+function markWeekAsScheduled(weekStart: string, source = 'SEMANAL') {
+  const stmt = db.prepare(`
+    INSERT INTO scheduled_days (date_str, source)
+    VALUES (?, ?)
+    ON CONFLICT(date_str) DO UPDATE SET source = excluded.source
+  `);
+  for (let d = 0; d < 6; d++) {
+    stmt.run(addDays(weekStart, d), source);
+  }
+}
+
+function markMonthAsScheduled(year: number, month: number, source = 'MENSAL'): number {
+  const lastDay = new Date(Date.UTC(year, month, 0, 12, 0, 0)).getUTCDate();
+  const stmt = db.prepare(`
+    INSERT INTO scheduled_days (date_str, source)
+    VALUES (?, ?)
+    ON CONFLICT(date_str) DO UPDATE SET source = excluded.source
+  `);
+  let count = 0;
+  for (let d = 1; d <= lastDay; d++) {
+    const dt = new Date(Date.UTC(year, month - 1, d, 12, 0, 0));
+    if (dt.getUTCDay() === 0) continue; // Sunday
+    stmt.run(formatISODate(dt), source);
+    count++;
+  }
+  return count;
+}
+
 // Compute complete weekly schedule + auto cross-sector assistance suggestions & metrics
-function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true) {
+function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true, ignoreScheduledGate = false) {
   const weekStart = getMondayOfDate(rawWeekStart);
   const weekEnd = addDays(weekStart, 5);
   const weekOffset = getWeekOffset(weekStart);
@@ -452,6 +494,15 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
   }[];
   const holidayByDate = new Map(weekHolidays.map((h) => [h.date_str, h]));
 
+  const scheduledRows = db.prepare(`
+    SELECT date_str FROM scheduled_days
+    WHERE date_str >= ? AND date_str <= ?
+  `).all(weekStart, weekEnd) as { date_str: string }[];
+  const scheduledDateSet = new Set(scheduledRows.map((r) => r.date_str));
+  for (const ov of overrides) {
+    scheduledDateSet.add(addDays(weekStart, ov.day_index));
+  }
+
   const days = [0, 1, 2, 3, 4, 5].map((dayIdx) => {
     const dateStr = addDays(weekStart, dayIdx);
     const [, m, d] = dateStr.split('-');
@@ -464,6 +515,7 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
       is_holiday: Boolean(holiday),
       holiday_name: holiday ? holiday.name : null,
       holiday_type: holiday ? holiday.type : null,
+      is_scheduled: ignoreScheduledGate ? true : scheduledDateSet.has(dateStr),
     };
   });
 
@@ -539,6 +591,24 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
           note: `Em Férias (${activeVac.start_date.slice(8, 10)}/${activeVac.start_date.slice(5, 7)} a ${activeVac.end_date.slice(8, 10)}/${activeVac.end_date.slice(5, 7)})`,
           is_override: false,
         });
+      } else if (!day.is_scheduled) {
+        assignments.push({
+          day_index: day.day_index,
+          date_str: day.date_str,
+          employee_id: emp.id,
+          employee_name: emp.name,
+          employee_role: emp.role,
+          can_sign: emp.can_sign,
+          primary_sector_id: emp.primary_sector_id,
+          assigned_sector_id: emp.primary_sector_id,
+          status: 'SEM_ESCALA',
+          is_assistance: false,
+          cyclic_day_off: cyclicOff,
+          paired_employee_id: emp.paired_employee_id,
+          paired_together_today: false,
+          note: 'Escala ainda não gerada',
+          is_override: false,
+        });
       } else if (ov) {
         assignments.push({
           day_index: day.day_index,
@@ -586,7 +656,7 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
     const sectorById = new Map(sectors.map((s) => [s.id, s]));
 
     for (const day of days) {
-      if (day.is_holiday) continue;
+      if (day.is_holiday || !day.is_scheduled) continue;
       const dayAssignments = assignments.filter((a) => a.day_index === day.day_index);
 
       const getSectorCount = (secId: number) =>
@@ -726,7 +796,7 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
     on_vacation: number;
     is_holiday: boolean;
     holiday_name: string | null;
-    status: 'ESTAVEL' | 'ATENCAO' | 'CRITICO' | 'FERIADO';
+    status: 'ESTAVEL' | 'ATENCAO' | 'CRITICO' | 'FERIADO' | 'SEM_ESCALA';
     deficit: number;
   }[] = [];
 
@@ -756,6 +826,35 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
           is_holiday: true,
           holiday_name: day.holiday_name,
           status: 'FERIADO',
+          deficit: 0,
+        });
+        continue;
+      }
+
+      if (!day.is_scheduled) {
+        const dayAssignmentsUnsched = assignments.filter((a) => a.day_index === day.day_index);
+        const onVacUnsched = dayAssignmentsUnsched.filter(
+          (a) => a.primary_sector_id === sec.id && a.status === 'FERIAS'
+        ).length;
+        sector_metrics.push({
+          sector_id: sec.id,
+          sector_name: sec.name,
+          day_index: day.day_index,
+          date_str: day.date_str,
+          min_required: sec.min_daily_staff,
+          ideal_required: sec.ideal_daily_staff,
+          requires_signer: sec.requires_signer,
+          signers_present: 0,
+          missing_signer: false,
+          primary_present: 0,
+          assistants_in: 0,
+          assistants_out: 0,
+          effective_present: 0,
+          on_day_off: 0,
+          on_vacation: onVacUnsched,
+          is_holiday: false,
+          holiday_name: null,
+          status: 'SEM_ESCALA',
           deficit: 0,
         });
         continue;
@@ -865,9 +964,11 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
   });
 
   const openDaysCount = days.filter((d) => !d.is_holiday).length;
-  const totalSlots = Math.max(1, sectors.length * openDaysCount);
+  const scheduledDaysCount = days.filter((d) => !d.is_holiday && d.is_scheduled).length;
+  const totalSlots = Math.max(1, sectors.length * scheduledDaysCount);
   const healthySlots = totalSlots - totalCritical - totalWarning * 0.35;
-  const overallHealthPct = openDaysCount === 0 ? 100 : Math.max(0, Math.min(100, Math.round((healthySlots / totalSlots) * 100)));
+  const overallHealthPct =
+    scheduledDaysCount === 0 ? 100 : Math.max(0, Math.min(100, Math.round((healthySlots / totalSlots) * 100)));
 
   const cycleNumber = ((weekOffset % 6) + 6) % 6 + 1;
 
@@ -876,6 +977,9 @@ function computeWeekSchedule(rawWeekStart?: string, autoAssignAssistance = true)
     week_end: weekEnd,
     week_offset: weekOffset,
     cycle_step_label: `Etapa ${cycleNumber}/6 do Ciclo Rotativo (Seg → Sáb)`,
+    is_scheduled: scheduledDaysCount > 0,
+    scheduled_days_count: scheduledDaysCount,
+    open_days_count: openDaysCount,
     days,
     assignments,
     sector_metrics,
@@ -1338,6 +1442,8 @@ app.post('/api/schedule/override', verifyAdminPassword, (req: Request, res: Resp
                     is_assistance = excluded.is_assistance, note = excluded.note
     `).run(weekStart, dayIdx, empId, finalStatus, targetSectorId, isAssistance, cleanNote);
 
+    markDateAsScheduled(addDays(weekStart, dayIdx), 'MANUAL');
+
     res.json({ success: true });
   } catch (error: any) {
     console.error('Error in /api/schedule/override:', error);
@@ -1408,6 +1514,9 @@ app.post('/api/schedule/copy-previous-week', verifyAdminPassword, (req: Request,
         if (holidaySet.has(targetDate)) continue;
         upsert.run(targetWeekStart, ov.day_index, ov.employee_id, ov.status, ov.assigned_sector_id, ov.is_assistance, ov.note || 'Copiado da semana anterior');
         copiedCount++;
+      }
+      if (copiedCount > 0) {
+        markWeekAsScheduled(targetWeekStart, 'COPIA');
       }
     });
 
@@ -1529,6 +1638,8 @@ app.post('/api/schedule/quick-swap-cells', verifyAdminPassword, (req: Request, r
           upsert.run(weekStart, day2, emp2Id, sec2New !== a2.primary_sector_id ? 'ASSISTENCIA' : 'TRABALHANDO', sec2New, sec2New !== a2.primary_sector_id ? 1 : 0, `Troca de posto com ${a1.employee_name}`);
         }
       }
+      markDateAsScheduled(addDays(weekStart, day1), 'MANUAL');
+      markDateAsScheduled(addDays(weekStart, day2), 'MANUAL');
     });
 
     swapTx();
@@ -1546,7 +1657,7 @@ const MONTH_NAMES_PT = [
 ];
 const WEEKDAY_TINY_PT = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
-function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
+function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number, ignoreScheduledGate = false) {
   const year =
     Number.isInteger(rawYearInput) && (rawYearInput as number) >= 2020 && (rawYearInput as number) <= 2100
       ? (rawYearInput as number)
@@ -1585,7 +1696,7 @@ function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
   const sortedWeekStarts = Array.from(weekStartSet).sort();
   const weekScheduleMap = new Map<string, ReturnType<typeof computeWeekSchedule>>();
   const weeks = sortedWeekStarts.map((wkStart) => {
-    const sched = computeWeekSchedule(wkStart, true);
+    const sched = computeWeekSchedule(wkStart, true, ignoreScheduledGate);
     weekScheduleMap.set(wkStart, sched);
     return {
       week_start: sched.week_start,
@@ -1607,6 +1718,7 @@ function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
       short_weekday: WEEKDAY_TINY_PT[md.day_index],
       is_holiday: Boolean(dayMeta?.is_holiday),
       holiday_name: dayMeta?.holiday_name || null,
+      is_scheduled: Boolean(dayMeta?.is_scheduled),
     };
   });
 
@@ -1626,7 +1738,7 @@ function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
       if (a.is_override) totalOverrides++;
     }
     for (const m of w.schedule.sector_metrics) {
-      if (!monthDateSet.has(m.date_str) || m.is_holiday) continue;
+      if (!monthDateSet.has(m.date_str) || m.is_holiday || m.status === 'SEM_ESCALA') continue;
       totalMetricSlots++;
       if (m.status === 'CRITICO') totalCriticalSlots++;
       if (m.status === 'ATENCAO') totalWarningSlots++;
@@ -1636,6 +1748,7 @@ function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
 
   const totalHolidays = days.filter((d) => d.is_holiday).length;
   const openWorkdays = days.length - totalHolidays;
+  const scheduledDays = days.filter((d) => !d.is_holiday && d.is_scheduled).length;
   const healthySlots = totalMetricSlots - totalCriticalSlots - totalWarningSlots * 0.35;
   const overallHealthPct =
     totalMetricSlots === 0 ? 100 : Math.max(0, Math.min(100, Math.round((healthySlots / totalMetricSlots) * 100)));
@@ -1651,6 +1764,8 @@ function computeMonthSchedule(rawYearInput?: number, rawMonthInput?: number) {
     summary: {
       total_workdays: days.length,
       open_workdays: openWorkdays,
+      scheduled_days: scheduledDays,
+      is_scheduled: scheduledDays > 0,
       total_holidays: totalHolidays,
       total_assistances: totalAssistances,
       total_critical_slots: totalCriticalSlots,
@@ -1673,14 +1788,66 @@ app.get('/api/schedule/month', (req: Request, res: Response) => {
   }
 });
 
-// Reset week overrides back to pure cycle + auto-assistance
+// Reset week overrides back to pure cycle + auto-assistance (and ensure week is scheduled)
 app.post('/api/schedule/reset-week', verifyAdminPassword, (req: Request, res: Response) => {
   const weekStart = getMondayOfDate(req.body.week_start);
-  db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
+  const resetTx = db.transaction(() => {
+    db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
+    markWeekAsScheduled(weekStart, 'SEMANAL');
+  });
+  resetTx();
   res.json({ success: true });
 });
 
-// 7f. Clear Schedule Overrides by Scope: SEMANAL, MENSAL, PERIODO (date range), or TOTAL
+// 7e-1. Explicitly Generate/Command Weekly Schedule (Activates the week using cyclic rules + auto-assistance)
+app.post('/api/schedule/generate-week', verifyAdminPassword, (req: Request, res: Response) => {
+  try {
+    const weekStart = getMondayOfDate(req.body.week_start);
+    const tx = db.transaction(() => {
+      markWeekAsScheduled(weekStart, 'SEMANAL');
+    });
+    tx();
+    const weekEnd = addDays(weekStart, 5);
+    res.json({
+      success: true,
+      week_start: weekStart,
+      week_end: weekEnd,
+      message: `Escala da semana (${weekStart.slice(8, 10)}/${weekStart.slice(5, 7)} a ${weekEnd.slice(8, 10)}/${weekEnd.slice(5, 7)}) gerada com sucesso.`,
+    });
+  } catch (error: any) {
+    console.error('Error in /api/schedule/generate-week:', error);
+    res.status(500).json({ error: error.message || 'Erro ao gerar escala da semana.' });
+  }
+});
+
+// 7e-2. Explicitly Generate/Command Monthly Schedule (Activates all Mon..Sat dates of the selected month)
+app.post('/api/schedule/generate-month', verifyAdminPassword, (req: Request, res: Response) => {
+  try {
+    const year = parseInt(String(req.body.year || ''), 10);
+    const month = parseInt(String(req.body.month || ''), 10);
+    if (!Number.isInteger(year) || year < 2020 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+      res.status(400).json({ error: 'Informe um mês e ano válidos para gerar a escala mensal.' });
+      return;
+    }
+    let count = 0;
+    const tx = db.transaction(() => {
+      count = markMonthAsScheduled(year, month, 'MENSAL');
+    });
+    tx();
+    res.json({
+      success: true,
+      year,
+      month,
+      scheduled_days: count,
+      message: `Escala de ${MONTH_NAMES_PT[month - 1]} ${year} gerada com sucesso (${count} dias).`,
+    });
+  } catch (error: any) {
+    console.error('Error in /api/schedule/generate-month:', error);
+    res.status(500).json({ error: error.message || 'Erro ao gerar escala mensal.' });
+  }
+});
+
+// 7f. Clear Schedule (Overrides + Scheduled Days) by Scope: SEMANAL, MENSAL, PERIODO (date range), or TOTAL
 app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Response) => {
   try {
     const scope = String(req.body.scope || '').toUpperCase();
@@ -1688,12 +1855,20 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
 
     if (scope === 'SEMANAL') {
       const weekStart = getMondayOfDate(req.body.week_start);
-      const result = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
+      const weekEnd = addDays(weekStart, 5);
+      let clearedOverrides = 0;
+      let clearedDays = 0;
+      const clearWeekTx = db.transaction(() => {
+        clearedOverrides = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart).changes;
+        clearedDays = db.prepare('DELETE FROM scheduled_days WHERE date_str >= ? AND date_str <= ?').run(weekStart, weekEnd).changes;
+      });
+      clearWeekTx();
       res.json({
         success: true,
         scope,
-        cleared_overrides: result.changes,
-        message: `Escala da semana (${weekStart.split('-').reverse().join('/')}) limpa (${result.changes} ajuste(s) removido(s)).`,
+        cleared_overrides: clearedOverrides,
+        cleared_days: clearedDays,
+        message: `Escala da semana (${weekStart.slice(8, 10)}/${weekStart.slice(5, 7)} a ${weekEnd.slice(8, 10)}/${weekEnd.slice(5, 7)}) limpa por completo. Só voltará a aparecer quando você gerar novamente.`,
       });
       return;
     }
@@ -1705,8 +1880,13 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
         res.status(400).json({ error: 'Informe um mês e ano válidos para limpar a escala mensal.' });
         return;
       }
-      const lastDay = new Date(Date.UTC(year, month, 0, 12, 0, 0)).getUTCDate();
+      const firstDay = new Date(Date.UTC(year, month - 1, 1, 12, 0, 0));
+      const lastDayObj = new Date(Date.UTC(year, month, 0, 12, 0, 0));
+      const monthStart = formatISODate(firstDay);
+      const monthEnd = formatISODate(lastDayObj);
+      const lastDay = lastDayObj.getUTCDate();
       let cleared = 0;
+      let clearedDays = 0;
       const clearMonthTx = db.transaction(() => {
         const delStmt = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ? AND day_index = ?');
         for (let d = 1; d <= lastDay; d++) {
@@ -1718,13 +1898,15 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
           const dayIdx = utcDay - 1;
           cleared += delStmt.run(wkStart, dayIdx).changes;
         }
+        clearedDays = db.prepare('DELETE FROM scheduled_days WHERE date_str >= ? AND date_str <= ?').run(monthStart, monthEnd).changes;
       });
       clearMonthTx();
       res.json({
         success: true,
         scope,
         cleared_overrides: cleared,
-        message: `Escala de ${MONTH_NAMES_PT[month - 1]} ${year} limpa (${cleared} ajuste(s) removido(s)).`,
+        cleared_days: clearedDays,
+        message: `Escala de ${MONTH_NAMES_PT[month - 1]} ${year} limpa por completo. Só voltará a aparecer quando você comandar a geração.`,
       });
       return;
     }
@@ -1748,6 +1930,7 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
         return;
       }
       let cleared = 0;
+      let clearedDays = 0;
       const clearPeriodTx = db.transaction(() => {
         const delStmt = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ? AND day_index = ?');
         for (let offset = 0; offset < spanDays; offset++) {
@@ -1759,13 +1942,15 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
           const dayIdx = utcDay - 1;
           cleared += delStmt.run(wkStart, dayIdx).changes;
         }
+        clearedDays = db.prepare('DELETE FROM scheduled_days WHERE date_str >= ? AND date_str <= ?').run(startDate, endDate).changes;
       });
       clearPeriodTx();
       res.json({
         success: true,
         scope,
         cleared_overrides: cleared,
-        message: `Escala do período ${startDate.split('-').reverse().join('/')} a ${endDate.split('-').reverse().join('/')} limpa (${cleared} ajuste(s) removido(s)).`,
+        cleared_days: clearedDays,
+        message: `Escala do período ${startDate.split('-').reverse().join('/')} a ${endDate.split('-').reverse().join('/')} limpa por completo.`,
       });
       return;
     }
@@ -1773,8 +1958,10 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
     if (scope === 'TOTAL') {
       const resetCycleAndSwaps = Boolean(req.body.reset_cycle_and_swaps);
       let cleared = 0;
+      let clearedDays = 0;
       const clearAllTx = db.transaction(() => {
         cleared = db.prepare('DELETE FROM schedule_overrides').run().changes;
+        clearedDays = db.prepare('DELETE FROM scheduled_days').run().changes;
         if (resetCycleAndSwaps) {
           db.prepare('DELETE FROM swap_logs').run();
           setSetting('cycle_offset_adjust', '0');
@@ -1785,9 +1972,10 @@ app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Respons
         success: true,
         scope,
         cleared_overrides: cleared,
+        cleared_days: clearedDays,
         message: resetCycleAndSwaps
-          ? `Escala total e histórico de trocas limpos (${cleared} ajuste(s) removido(s)). Pessoas, setores, férias e feriados foram preservados.`
-          : `Escala total limpa (${cleared} ajuste(s) removido(s)). Pessoas, setores, férias e feriados foram preservados.`,
+          ? `Escala total e histórico de trocas limpos. Pessoas, setores, férias e feriados foram preservados — gere a escala quando desejar.`
+          : `Escala total limpa. Pessoas, setores, férias e feriados foram preservados — gere a escala quando desejar.`,
       });
       return;
     }
@@ -2013,6 +2201,8 @@ app.post('/api/schedule/execute-swap', verifyAdminPassword, (req: Request, res: 
       impactAnalysis
     );
 
+    markWeekAsScheduled(weekStart, 'MANUAL');
+
     res.json({ success: true, impact_analysis: impactAnalysis });
   } catch (error: any) {
     res.status(500).json({ error: error.message });
@@ -2110,7 +2300,7 @@ app.post('/api/ai/optimize-schedule', verifyAdminPassword, async (req: Request, 
       return;
     }
 
-    const currentSchedule = computeWeekSchedule(weekStart, true);
+    const currentSchedule = computeWeekSchedule(weekStart, true, true);
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -2378,7 +2568,8 @@ ${JSON.stringify(promptContext, null, 2)}`;
       const weekOffset = currentSchedule.week_offset;
 
       const applyWeekTx = db.transaction(() => {
-        // 1. Convert the AI's exact target-week day off (0=Seg..5=Sáb) into exact base_day_off_index accounting for weekOffset
+        // 1. Mark this week as explicitly scheduled by AI and calibrate base_day_off_index accounting for weekOffset
+        markWeekAsScheduled(weekStart, 'IA_SEMANAL');
         const folgasList = Array.isArray(parsed.folgas_semana) ? parsed.folgas_semana : [];
         if (folgasList.length > 0) {
           const updateBaseDay = db.prepare('UPDATE employees SET base_day_off_index = ? WHERE id = ?');
@@ -2397,7 +2588,7 @@ ${JSON.stringify(promptContext, null, 2)}`;
         // 2. Apply recommended cross-sector assistance allocations (strictly blocking holidays, vacations, and day offs)
         if (Array.isArray(parsed.alocacoes_recomendadas)) {
           const refreshedEmployees = getAllEmployees().filter((e) => e.active);
-          const refreshedSchedule = computeWeekSchedule(weekStart, false);
+          const refreshedSchedule = computeWeekSchedule(weekStart, false, true);
           const upsert = db.prepare(`
             INSERT INTO schedule_overrides (week_start, day_index, employee_id, status, assigned_sector_id, is_assistance, note)
             VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -2508,8 +2699,8 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
     const prevDate = new Date(Date.UTC(targetYear, targetMonth - 2, 1, 12, 0, 0));
     const prevYear = prevDate.getUTCFullYear();
     const prevMonth = prevDate.getUTCMonth() + 1;
-    const prevMonthSchedule = computeMonthSchedule(prevYear, prevMonth);
-    const targetMonthSchedule = computeMonthSchedule(targetYear, targetMonth);
+    const prevMonthSchedule = computeMonthSchedule(prevYear, prevMonth, false);
+    const targetMonthSchedule = computeMonthSchedule(targetYear, targetMonth, true);
 
     const prevMonthDateSet = new Set(prevMonthSchedule.days.map((d) => d.date_str));
     const lastPrevWeek = prevMonthSchedule.weeks[prevMonthSchedule.weeks.length - 1];
@@ -2866,6 +3057,9 @@ ${JSON.stringify(promptContext, null, 2)}`;
         }
       }
 
+      // Mark all Mon..Sat days of this target month as explicitly scheduled by Monthly AI
+      markMonthAsScheduled(targetYear, targetMonth, 'IA_MENSAL');
+
       // Clear previous overrides on dates belonging to this target month so the new monthly AI plan applies cleanly
       const delOverrideOnDay = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ? AND day_index = ?');
       for (const d of targetMonthSchedule.days) {
@@ -2885,7 +3079,7 @@ ${JSON.stringify(promptContext, null, 2)}`;
         // Cache fresh week schedules without auto-assistance to verify holidays/vacations/cyclic day off
         const rawWeekSchedCache = new Map<string, ReturnType<typeof computeWeekSchedule>>();
         for (const wk of validWeekStarts) {
-          rawWeekSchedCache.set(wk, computeWeekSchedule(wk, false));
+          rawWeekSchedCache.set(wk, computeWeekSchedule(wk, false, true));
         }
 
         for (const rec of parsed.alocacoes_mensais_recomendadas) {
@@ -2988,15 +3182,16 @@ app.get('/api/admin/backup', verifyAdminPassword, (_req: Request, res: Response)
       const vacations = db.prepare('SELECT * FROM vacations ORDER BY id ASC').all();
       const holidays = db.prepare('SELECT * FROM holidays ORDER BY date_str ASC').all();
       const schedule_overrides = db.prepare('SELECT * FROM schedule_overrides ORDER BY id ASC').all();
+      const scheduled_days = db.prepare('SELECT * FROM scheduled_days ORDER BY date_str ASC').all();
       const swap_logs = db.prepare('SELECT * FROM swap_logs ORDER BY id ASC').all();
-      return { settings, sectors, employees, vacations, holidays, schedule_overrides, swap_logs };
+      return { settings, sectors, employees, vacations, holidays, schedule_overrides, scheduled_days, swap_logs };
     });
 
     const data = readSnapshot();
     const exportedAt = new Date().toISOString();
     const backupPayload = {
       app: 'EscalaTabelionato',
-      schema_version: 3,
+      schema_version: 4,
       exported_at: exportedAt,
       counts: {
         sectors: data.sectors.length,
@@ -3004,6 +3199,7 @@ app.get('/api/admin/backup', verifyAdminPassword, (_req: Request, res: Response)
         vacations: data.vacations.length,
         holidays: data.holidays.length,
         schedule_overrides: data.schedule_overrides.length,
+        scheduled_days: data.scheduled_days.length,
         swap_logs: data.swap_logs.length,
       },
       data,
@@ -3027,7 +3223,7 @@ app.post('/api/admin/restore', verifyAdminPassword, (req: Request, res: Response
       return;
     }
 
-    const { settings = [], sectors, employees = [], vacations = [], holidays, schedule_overrides = [], swap_logs = [] } = body.data;
+    const { settings = [], sectors, employees = [], vacations = [], holidays, schedule_overrides = [], scheduled_days, swap_logs = [] } = body.data;
 
     if (
       !Array.isArray(sectors) ||
@@ -3206,6 +3402,18 @@ app.post('/api/admin/restore', verifyAdminPassword, (req: Request, res: Response
           }))
       : [];
 
+    // Validate & sanitize scheduled_days if present in backup
+    const hasScheduledDaysInBackup = Array.isArray(scheduled_days);
+    const cleanScheduledDays = hasScheduledDaysInBackup
+      ? scheduled_days
+          .slice(0, 5000)
+          .filter((sd: any) => isoDateRegex.test(String(sd?.date_str || '')))
+          .map((sd: any) => ({
+            date_str: String(sd.date_str),
+            source: typeof sd.source === 'string' ? sd.source.slice(0, 30) : 'RESTORE',
+          }))
+      : [];
+
     // Sanitize allowlisted operational settings (never overwrites admin_password)
     const cleanSettings = settings
       .filter((s: any) => typeof s?.key === 'string' && ALLOWED_BACKUP_SETTINGS.has(s.key) && typeof s?.value === 'string')
@@ -3215,6 +3423,7 @@ app.post('/api/admin/restore', verifyAdminPassword, (req: Request, res: Response
     const restoreTx = db.transaction(() => {
       db.prepare('DELETE FROM swap_logs').run();
       db.prepare('DELETE FROM schedule_overrides').run();
+      db.prepare('DELETE FROM scheduled_days').run();
       db.prepare('DELETE FROM vacations').run();
       db.prepare('DELETE FROM employees').run();
       db.prepare('DELETE FROM sectors').run();
@@ -3291,6 +3500,24 @@ app.post('/api/admin/restore', verifyAdminPassword, (req: Request, res: Response
       `);
       for (const o of cleanOverrides) {
         insOverride.run(o.week_start, o.day_index, o.employee_id, o.status, o.assigned_sector_id, o.is_assistance, o.note);
+      }
+
+      const insScheduledDay = db.prepare(`
+        INSERT OR REPLACE INTO scheduled_days (date_str, source)
+        VALUES (?, ?)
+      `);
+      if (hasScheduledDaysInBackup) {
+        for (const sd of cleanScheduledDays) {
+          insScheduledDay.run(sd.date_str, sd.source);
+        }
+      } else {
+        // Legacy backup fallback: mark weeks that had overrides as scheduled
+        const legacyWeeks = new Set(cleanOverrides.map((o) => o.week_start));
+        for (const wk of legacyWeeks) {
+          for (let d = 0; d < 6; d++) {
+            insScheduledDay.run(addDays(wk, d), 'RESTORE');
+          }
+        }
       }
 
       const insSwap = db.prepare(`

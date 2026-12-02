@@ -70,7 +70,7 @@ export interface Holiday {
   notes: string;
 }
 
-export type ShiftStatus = 'TRABALHANDO' | 'ASSISTENCIA' | 'FOLGA_CICLO' | 'FOLGA_TROCADA' | 'FERIAS' | 'FERIADO';
+export type ShiftStatus = 'TRABALHANDO' | 'ASSISTENCIA' | 'FOLGA_CICLO' | 'FOLGA_TROCADA' | 'FERIAS' | 'FERIADO' | 'SEM_ESCALA';
 
 export interface DailyAssignment {
   day_index: DayIndex;
@@ -108,7 +108,7 @@ export interface SectorDailyMetric {
   on_vacation: number;
   is_holiday: boolean;
   holiday_name: string | null;
-  status: 'ESTAVEL' | 'ATENCAO' | 'CRITICO' | 'FERIADO';
+  status: 'ESTAVEL' | 'ATENCAO' | 'CRITICO' | 'FERIADO' | 'SEM_ESCALA';
   deficit: number;
 }
 
@@ -143,6 +143,9 @@ export interface WeekScheduleResponse {
   week_end: string;
   week_offset: number;
   cycle_step_label: string;
+  is_scheduled: boolean;
+  scheduled_days_count: number;
+  open_days_count: number;
   days: {
     day_index: DayIndex;
     date_str: string;
@@ -151,6 +154,7 @@ export interface WeekScheduleResponse {
     is_holiday: boolean;
     holiday_name: string | null;
     holiday_type: string | null;
+    is_scheduled: boolean;
   }[];
   assignments: DailyAssignment[];
   sector_metrics: SectorDailyMetric[];
@@ -182,6 +186,7 @@ export interface MonthDayColumn {
   short_weekday: string;
   is_holiday: boolean;
   holiday_name: string | null;
+  is_scheduled: boolean;
 }
 
 export interface MonthWeekEntry {
@@ -203,6 +208,8 @@ export interface MonthScheduleResponse {
   summary: {
     total_workdays: number;
     open_workdays: number;
+    scheduled_days: number;
+    is_scheduled: boolean;
     total_holidays: number;
     total_assistances: number;
     total_critical_slots: number;

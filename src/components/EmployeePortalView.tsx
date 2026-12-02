@@ -19,6 +19,7 @@ import {
   Building2,
   UserCheck,
   Clock,
+  CalendarOff,
 } from 'lucide-react';
 
 export type PublicViewMode = 'DIA' | 'PESSOA' | 'SETOR' | 'SEMANA';
@@ -244,6 +245,40 @@ export const EmployeePortalView: React.FC<EmployeePortalViewProps> = ({
               </button>
             )}
           </div>
+        </div>
+      ) : !schedule.is_scheduled ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-4">
+          <div className="w-11 h-11 rounded-xl bg-slate-100 border border-slate-200 text-slate-600 mx-auto flex items-center justify-center">
+            <CalendarOff className="w-5 h-5" />
+          </div>
+          <div className="max-w-lg mx-auto space-y-1.5">
+            <h2 className="text-lg font-bold text-slate-900">
+              Escala de {schedule.days[0]?.short_date} a {schedule.days[5]?.short_date} ainda não publicada
+            </h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              A administração ainda não gerou a escala desta semana. Assim que a escala semanal ou mensal for comandada no painel administrativo, ela aparecerá aqui automaticamente.
+            </p>
+          </div>
+          {schedule.summary.total_holidays_in_week > 0 && (
+            <div className="max-w-md mx-auto bg-sky-50 border border-sky-200 rounded-lg px-4 py-2.5 text-xs text-sky-900">
+              <strong>Feriados nesta semana (Serventia Fechada):</strong>{' '}
+              {schedule.days
+                .filter((d) => d.is_holiday)
+                .map((d) => `${d.short_date} (${d.holiday_name})`)
+                .join(' · ')}
+            </div>
+          )}
+          {!isAdminUnlocked && (
+            <div className="pt-1">
+              <button
+                onClick={onOpenAdminLogin}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                Entrar como Administrador para Gerar Escala
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <>

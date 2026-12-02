@@ -222,7 +222,7 @@ export const ClearScheduleModal: React.FC<ClearScheduleModalProps> = ({
                 className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-slate-200 rounded-lg text-slate-900 focus:outline-none focus:border-slate-900"
               />
               <p className="text-[11px] text-slate-500">
-                Remove todos os ajustes manuais e realocações da IA na semana selecionada (Segunda a Sábado), restaurando o ciclo automático.
+                Apaga completamente a escala da semana selecionada (Segunda a Sábado). Ela ficará em branco e só voltará a aparecer quando você comandar a geração semanal ou mensal.
               </p>
             </div>
           )}
@@ -257,11 +257,11 @@ export const ClearScheduleModal: React.FC<ClearScheduleModalProps> = ({
                 </select>
               </div>
               <p className="text-[11px] text-slate-500">
-                Remove todos os ajustes manuais e da IA apenas nos dias pertencentes a{' '}
+                Limpa completamente a escala de{' '}
                 <strong className="text-slate-800">
                   {MONTH_NAMES[month - 1]} de {year}
                 </strong>
-                , preservando os dias de meses vizinhos.
+                . O mês ficará em branco até que você comande uma nova geração, preservando meses vizinhos.
               </p>
             </div>
           )}
@@ -295,7 +295,7 @@ export const ClearScheduleModal: React.FC<ClearScheduleModalProps> = ({
                 </div>
               </div>
               <p className="text-[11px] text-slate-500">
-                Limpa todos os ajustes manuais e da IA exatamente entre a data inicial e a data final informadas (Segunda a Sábado).
+                Limpa completamente os dias entre a data inicial e final informadas, deixando-os sem escala até nova geração.
               </p>
             </div>
           )}
@@ -305,7 +305,7 @@ export const ClearScheduleModal: React.FC<ClearScheduleModalProps> = ({
               <div className="flex items-start gap-2 text-rose-900">
                 <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-700" />
                 <div className="text-xs leading-relaxed">
-                  <strong>Limpeza Total da Escala:</strong> Remove todos os ajustes manuais, movimentações de arrastar e escalas salvas pela IA em <strong>todas as semanas e meses</strong>.
+                  <strong>Limpeza Total da Escala:</strong> Zera todas as escalas geradas, ajustes manuais e da IA em <strong>todas as semanas e meses</strong>. Nenhuma escala voltará a aparecer até você comandar a geração semanal ou mensal.
                 </div>
               </div>
 
