@@ -168,6 +168,37 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
     return map;
   }, [dayAssignments, sectors]);
 
+  // Titulares of a sector who are working in ANOTHER sector today
+  const inOtherSectorByPrimary = useMemo(() => {
+    const map = new Map<number, DailyAssignment[]>();
+    sectors.forEach((s) => map.set(s.id, []));
+    for (const a of dayAssignments) {
+      if (
+        (a.status === 'TRABALHANDO' || a.status === 'ASSISTENCIA') &&
+        a.assigned_sector_id !== a.primary_sector_id
+      ) {
+        const list = map.get(a.primary_sector_id) || [];
+        list.push(a);
+        map.set(a.primary_sector_id, list);
+      }
+    }
+    return map;
+  }, [dayAssignments, sectors]);
+
+  // Titulares of a sector who are ON FOLGA today
+  const dayOffByPrimarySector = useMemo(() => {
+    const map = new Map<number, DailyAssignment[]>();
+    sectors.forEach((s) => map.set(s.id, []));
+    for (const a of dayAssignments) {
+      if (a.status === 'FOLGA_CICLO' || a.status === 'FOLGA_TROCADA') {
+        const list = map.get(a.primary_sector_id) || [];
+        list.push(a);
+        map.set(a.primary_sector_id, list);
+      }
+    }
+    return map;
+  }, [dayAssignments, sectors]);
+
   const dayOffAssignments = useMemo(() => {
     return dayAssignments.filter(
       (a) => a.status === 'FOLGA_CICLO' || a.status === 'FOLGA_TROCADA'
@@ -714,6 +745,8 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
             {/* One Column per Sector */}
             {sectors.map((sector) => {
               const cards = assignmentsBySector.get(sector.id) || [];
+              const inOtherSectorCards = inOtherSectorByPrimary.get(sector.id) || [];
+              const offInSectorCards = dayOffByPrimarySector.get(sector.id) || [];
               const metric = dayMetricsBySector.get(sector.id);
               const isDropActive = dragOverTarget === `sector-${sector.id}`;
               const hasDeficit = metric ? metric.deficit > 0 : false;
@@ -757,7 +790,9 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                      <span className="font-mono">{sector.code}</span>
+                      <span className="font-mono">
+                        {sector.code} · {offInSectorCards.length} folga · {inOtherSectorCards.length} outro set.
+                      </span>
                       <div className="flex items-center gap-2">
                         {sector.requires_signer && (
                           <span
@@ -779,14 +814,100 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
                     </div>
                   </div>
 
-                  {/* Cards List */}
+                  {/* Working Cards List */}
                   <div className="p-2.5 space-y-2 flex-1">
                     {cards.length === 0 ? (
-                      <div className="h-24 border border-dashed border-slate-200 rounded-lg flex items-center justify-center text-[11px] text-slate-400 text-center px-3">
+                      <div className="h-20 border border-dashed border-slate-200 rounded-lg flex items-center justify-center text-[11px] text-slate-400 text-center px-3">
                         Solte uma pessoa aqui para alocar em {sector.name}
                       </div>
                     ) : (
                       cards.map((assignment) => renderEmployeeCard(assignment, false))
+                    )}
+
+                    {/* Titulares of this sector working in ANOTHER sector today */}
+                    {inOtherSectorCards.length > 0 && (
+                      <div className="pt-2.5 mt-2 border-t border-dashed border-indigo-200 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-indigo-800 px-0.5">
+                          <span>Em outro setor neste dia</span>
+                          <span className="font-mono tabular-nums">{inOtherSectorCards.length}</span>
+                        </div>
+                        {inOtherSectorCards.map((a) => {
+                          const destSec = sectorMap.get(a.assigned_sector_id);
+                          const isBusy = busyEmployeeId === a.employee_id;
+                          return (
+                            <div
+                              key={`other_${a.employee_id}`}
+                              draggable={!isBusy}
+                              onDragStart={(e) => handleDragStart(e, a.employee_id)}
+                              onDragEnd={handleDragEnd}
+                              className="px-2.5 py-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 flex items-center justify-between gap-2 text-xs cursor-grab"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-indigo-950 truncate">
+                                  {a.employee_name}
+                                </div>
+                                <div className="text-[10px] text-indigo-800 font-medium truncate">
+                                  Atuando em {destSec?.name || destSec?.code} ({destSec?.code})
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  executeMove(a.employee_id, { type: 'SECTOR', sectorId: sector.id })
+                                }
+                                className="px-2 py-1 text-[10px] font-semibold text-indigo-900 bg-white hover:bg-indigo-100 border border-indigo-200 rounded shrink-0 no-print"
+                              >
+                                Trazer
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Titulares of this sector ON FOLGA today */}
+                    {offInSectorCards.length > 0 && (
+                      <div className="pt-2.5 mt-2 border-t border-dashed border-slate-200 space-y-1.5">
+                        <div className="flex items-center justify-between text-[10px] font-bold text-slate-600 px-0.5">
+                          <span className="inline-flex items-center gap-1">
+                            <Sun className="w-3 h-3 text-amber-600" />
+                            De folga no dia (deste setor)
+                          </span>
+                          <span className="font-mono tabular-nums">{offInSectorCards.length}</span>
+                        </div>
+                        {offInSectorCards.map((a) => {
+                          const isBusy = busyEmployeeId === a.employee_id;
+                          return (
+                            <div
+                              key={`off_${a.employee_id}`}
+                              draggable={!isBusy}
+                              onDragStart={(e) => handleDragStart(e, a.employee_id)}
+                              onDragEnd={handleDragEnd}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs cursor-grab"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-800 truncate">
+                                  {a.employee_name}
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  {a.is_override ? 'Folga ajustada *' : 'Folga do ciclo'}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  executeMove(a.employee_id, { type: 'SECTOR', sectorId: sector.id })
+                                }
+                                className="px-2 py-1 text-[10px] font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded shrink-0 no-print"
+                              >
+                                Escalar
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
                     )}
                   </div>
                 </div>

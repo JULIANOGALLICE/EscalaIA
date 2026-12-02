@@ -431,15 +431,26 @@ export const BySectorScheduleView: React.FC<BySectorScheduleViewProps> = ({
                 a.employee_name.localeCompare(b.employee_name, 'pt-BR', { sensitivity: 'base' })
               );
 
-            // 2. Titulares of this sector who are on Folga, assisting another sector, or on Vacation today
-            const titularsAway = dayAssignments
+            // 2. Titulares of this sector who are working in ANOTHER sector today
+            const titularsInOtherSector = dayAssignments
               .filter(
                 (a) =>
                   a.primary_sector_id === activeSector.id &&
-                  !(
-                    (a.status === 'TRABALHANDO' || a.status === 'ASSISTENCIA') &&
-                    a.assigned_sector_id === activeSector.id
-                  )
+                  (a.status === 'TRABALHANDO' || a.status === 'ASSISTENCIA') &&
+                  a.assigned_sector_id !== activeSector.id
+              )
+              .sort((a, b) =>
+                a.employee_name.localeCompare(b.employee_name, 'pt-BR', { sensitivity: 'base' })
+              );
+
+            // 3. Titulares of this sector who are on FOLGA or VACATION today
+            const titularsOnOffOrVac = dayAssignments
+              .filter(
+                (a) =>
+                  a.primary_sector_id === activeSector.id &&
+                  (a.status === 'FOLGA_CICLO' ||
+                    a.status === 'FOLGA_TROCADA' ||
+                    a.status === 'FERIAS')
               )
               .sort((a, b) =>
                 a.employee_name.localeCompare(b.employee_name, 'pt-BR', { sensitivity: 'base' })
@@ -671,7 +682,64 @@ export const BySectorScheduleView: React.FC<BySectorScheduleViewProps> = ({
                       </div>
                     </div>
 
-                    {/* Drop Zone 2: Titulares on Folga / Away Today */}
+                    {/* Section 2: Titulares of this sector working in ANOTHER sector today */}
+                    {titularsInOtherSector.length > 0 && (
+                      <div className="rounded-lg border border-indigo-200 bg-indigo-50/50 p-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-indigo-900 mb-1.5 px-0.5">
+                          <span>Em Outro Setor Hoje</span>
+                          <span className="font-mono tabular-nums text-indigo-700">
+                            {titularsInOtherSector.length}
+                          </span>
+                        </div>
+                        <div className="space-y-1">
+                          {titularsInOtherSector.map((assign) => {
+                            const isBusy = busyKey === `${assign.employee_id}_${day.day_index}`;
+                            const otherSec = sectorMap.get(assign.assigned_sector_id);
+                            return (
+                              <div
+                                key={assign.employee_id}
+                                draggable={!isBusy}
+                                onDragStart={() =>
+                                  setDragPayload({
+                                    employeeId: assign.employee_id,
+                                    dayIndex: day.day_index,
+                                  })
+                                }
+                                onDragEnd={() => {
+                                  setDragPayload(null);
+                                  setDragOverZone(null);
+                                }}
+                                className="px-2 py-1.5 rounded border border-indigo-200 bg-white text-[11px] flex items-center justify-between gap-1 cursor-grab"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-indigo-950 truncate">
+                                    {assign.employee_name}
+                                  </div>
+                                  <div className="text-[10px] text-indigo-800 font-medium truncate">
+                                    Em {otherSec?.name || otherSec?.code} ({otherSec?.code})
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    executeAllocation(day.day_index, assign.employee_id, {
+                                      type: 'SECTOR',
+                                      sectorId: activeSector.id,
+                                    })
+                                  }
+                                  className="px-2 py-0.5 text-[10px] font-semibold text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded shrink-0 no-print"
+                                >
+                                  Trazer
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Drop Zone 3: Titulares on Folga / Vacation Today */}
                     <div
                       onDragOver={(e) => {
                         e.preventDefault();
@@ -700,26 +768,23 @@ export const BySectorScheduleView: React.FC<BySectorScheduleViewProps> = ({
                     >
                       <div className="flex items-center justify-between text-[11px] font-bold text-slate-700 mb-1.5 px-0.5">
                         <span className="inline-flex items-center gap-1">
-                          <Sun className="w-3 h-3 text-slate-500" />
-                          Folga / Ausentes do Setor
+                          <Sun className="w-3 h-3 text-amber-600" />
+                          De Folga no Dia
                         </span>
                         <span className="font-mono tabular-nums text-slate-500">
-                          {titularsAway.length}
+                          {titularsOnOffOrVac.length}
                         </span>
                       </div>
 
-                      {titularsAway.length === 0 ? (
+                      {titularsOnOffOrVac.length === 0 ? (
                         <div className="text-[10px] text-slate-400 py-2 text-center">
-                          Todos os titulares presentes (solte aqui para dar folga)
+                          Ninguém de folga hoje (solte aqui para dar folga)
                         </div>
                       ) : (
                         <div className="space-y-1">
-                          {titularsAway.map((assign) => {
+                          {titularsOnOffOrVac.map((assign) => {
                             const isBusy = busyKey === `${assign.employee_id}_${day.day_index}`;
                             const isVac = assign.status === 'FERIAS';
-                            const isOff =
-                              assign.status === 'FOLGA_CICLO' || assign.status === 'FOLGA_TROCADA';
-                            const otherSec = sectorMap.get(assign.assigned_sector_id);
                             return (
                               <div
                                 key={assign.employee_id}
@@ -745,11 +810,9 @@ export const BySectorScheduleView: React.FC<BySectorScheduleViewProps> = ({
                                   <div className="text-[10px] text-slate-500">
                                     {isVac
                                       ? 'Em Férias'
-                                      : isOff
-                                        ? assign.is_override
-                                          ? 'Folga manual'
-                                          : 'Folga do ciclo'
-                                        : `Ajudando ${otherSec?.code || ''}`}
+                                      : assign.is_override
+                                        ? 'Folga manual *'
+                                        : 'Folga do ciclo'}
                                   </div>
                                 </div>
                                 {!isVac && (
