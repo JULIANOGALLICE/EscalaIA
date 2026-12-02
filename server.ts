@@ -8,10 +8,15 @@ import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
 const serverDir = path.dirname(fileURLToPath(import.meta.url));
+const isCompiledServer = Boolean(process.argv[1]?.endsWith('server.js'));
+const isProdRuntime = process.env.NODE_ENV === 'production' || isCompiledServer;
+const persistentSiblingDir = path.resolve(serverDir, '..', 'escala-ia-data');
+
 const envCandidatePaths = Array.from(
   new Set([
     path.resolve(serverDir, '.env.local'),
     path.resolve(serverDir, '.env'),
+    path.resolve(persistentSiblingDir, '.env'),
     path.resolve(process.cwd(), '.env.local'),
     path.resolve(process.cwd(), '.env'),
   ])
@@ -47,12 +52,46 @@ function getServerGeminiApiKey(): string | null {
   return null;
 }
 
+function resolvePersistentDbPath(): string {
+  const localDbPath = path.resolve(serverDir, 'cartorio_escala.db');
+  let targetPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : localDbPath;
+
+  // In production on VPS (compiled server.js), store SQLite outside the Git folder so git reset/deploy never wipes data
+  if (!process.env.DB_PATH && isProdRuntime) {
+    try {
+      const parentDir = path.resolve(serverDir, '..');
+      fs.accessSync(parentDir, fs.constants.W_OK);
+      targetPath = path.join(persistentSiblingDir, 'cartorio_escala.db');
+    } catch {
+      targetPath = localDbPath;
+    }
+  }
+
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+
+  // Migrate legacy DB from project folder into persistent sibling folder once if needed
+  if (targetPath !== localDbPath && !fs.existsSync(targetPath) && fs.existsSync(localDbPath)) {
+    try {
+      fs.copyFileSync(localDbPath, targetPath);
+      for (const suffix of ['-wal', '-shm']) {
+        if (fs.existsSync(localDbPath + suffix)) {
+          fs.copyFileSync(localDbPath + suffix, targetPath + suffix);
+        }
+      }
+      console.log(`Banco SQLite migrado com segurança para: ${targetPath}`);
+    } catch (err) {
+      console.warn('Aviso ao migrar banco SQLite existente:', err);
+    }
+  }
+
+  return targetPath;
+}
+
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
-const dbPath = process.env.DB_PATH
-  ? path.resolve(process.env.DB_PATH)
-  : path.resolve(serverDir, 'cartorio_escala.db');
+const dbPath = resolvePersistentDbPath();
+console.log(`EscalaTabelionato SQLite DB: ${dbPath}`);
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -3605,8 +3644,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
   const distPath = path.resolve(serverDir, 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
-  const isCompiledServer = Boolean(process.argv[1]?.endsWith('server.js'));
-  const isProd = process.env.NODE_ENV === 'production' || isCompiledServer;
+  const isProd = isProdRuntime;
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
