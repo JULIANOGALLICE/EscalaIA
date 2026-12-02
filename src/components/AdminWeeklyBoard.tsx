@@ -9,6 +9,9 @@ import {
 } from '../types';
 import { MonthlyScheduleView } from './MonthlyScheduleView';
 import { SectorDragDropBoard } from './SectorDragDropBoard';
+import { WeeklySectorMatrixDragBoard } from './WeeklySectorMatrixDragBoard';
+import { BySectorScheduleView } from './BySectorScheduleView';
+import { ByEmployeeScheduleView } from './ByEmployeeScheduleView';
 import { ClearScheduleModal, ClearScheduleScope } from './ClearScheduleModal';
 import {
   Sparkles,
@@ -38,9 +41,13 @@ import {
   Trash2,
   Play,
   CalendarOff,
+  Building2,
+  UserCheck,
+  Table2,
 } from 'lucide-react';
 
-type BoardPeriodMode = 'SEMANAL' | 'ARRASTAR' | 'MENSAL';
+type BoardPeriodMode = 'SEMANAL' | 'POR_DIA' | 'MENSAL' | 'POR_SETOR' | 'POR_FUNCIONARIO';
+type WeeklyDisplayMode = 'QUADRO_SETORES' | 'GRADE_FUNCIONARIOS';
 type WeeklyEditTool = 'DETAIL' | 'PAINT_OFF' | 'PAINT_WORK' | 'PAINT_ASSIST' | 'PAINT_RESET' | 'SWAP_2_CLICKS';
 
 interface UndoEntry {
@@ -84,6 +91,8 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
   onRefresh,
 }) => {
   const [periodMode, setPeriodMode] = useState<BoardPeriodMode>('SEMANAL');
+  const [weeklyDisplayMode, setWeeklyDisplayMode] = useState<WeeklyDisplayMode>('QUADRO_SETORES');
+  const [focusedDayIndex, setFocusedDayIndex] = useState<DayIndex>(0);
   const [showSummaryPanel, setShowSummaryPanel] = useState<boolean>(true);
   const [showAiPanel, setShowAiPanel] = useState<boolean>(false);
 
@@ -597,59 +606,87 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* Primary Schedule Builder Header: Switch between Weekly Builder & Monthly Builder */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4 no-print">
+      {/* Primary Schedule Builder Header: 5 Unified Management Views */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 no-print">
         <div>
           <div className="text-xs text-slate-500">
-            {cartorioName} · Montagem Interativa de Escala
+            {cartorioName} · Central de Gestão e Alocação de Escalas
           </div>
           <h1 className="text-xl font-bold text-slate-900 font-display mt-0.5">
             {periodMode === 'SEMANAL'
-              ? 'Montador da Escala Semanal'
-              : periodMode === 'ARRASTAR'
-                ? 'Escala por Setor (Arrastar e Soltar)'
-                : 'Montador da Escala Mensal'}
+              ? 'Quadro da Semana (Setores, Folgas e Arrastar)'
+              : periodMode === 'POR_DIA'
+                ? 'Quadro de Trabalho por Dia (Arrastar entre Setores)'
+                : periodMode === 'MENSAL'
+                  ? 'Calendário e Grade da Escala Mensal'
+                  : periodMode === 'POR_SETOR'
+                    ? 'Gestão por Setor (Titulares, Folgas e Reforço 1ª/2ª/3ª Ajuda)'
+                    : 'Gestão por Funcionário (Semana, Mês e Próximas 6 Semanas)'}
           </h1>
         </div>
 
-        {/* Commercial Segmented Period Mode Toggle */}
-        <div className="flex flex-wrap items-center gap-3">
+        {/* 5-Lens Segmented Switcher */}
+        <div className="flex flex-wrap items-center gap-2.5">
           <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
               onClick={() => setPeriodMode('SEMANAL')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 periodMode === 'SEMANAL'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Calendar className="w-3.5 h-3.5" />
-              Escala da Semana
+              Por Semana
             </button>
             <button
               type="button"
-              onClick={() => setPeriodMode('ARRASTAR')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                periodMode === 'ARRASTAR'
+              onClick={() => setPeriodMode('POR_DIA')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                periodMode === 'POR_DIA'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <Columns3 className="w-3.5 h-3.5" />
-              Arrastar por Setor
+              Por Dia
             </button>
             <button
               type="button"
               onClick={() => setPeriodMode('MENSAL')}
-              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 periodMode === 'MENSAL'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
               <CalendarRange className="w-3.5 h-3.5" />
-              Escala Mensal
+              Por Mês
+            </button>
+            <button
+              type="button"
+              onClick={() => setPeriodMode('POR_SETOR')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                periodMode === 'POR_SETOR'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5" />
+              Por Setor
+            </button>
+            <button
+              type="button"
+              onClick={() => setPeriodMode('POR_FUNCIONARIO')}
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                periodMode === 'POR_FUNCIONARIO'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <UserCheck className="w-3.5 h-3.5" />
+              Por Funcionário
             </button>
           </div>
 
@@ -670,8 +707,8 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
         </div>
       </div>
 
-      {/* Feedback Toast for Drag-and-Drop Mode */}
-      {periodMode === 'ARRASTAR' && feedbackToast && (
+      {/* Feedback Toast for Non-Weekly Views */}
+      {periodMode !== 'SEMANAL' && feedbackToast && (
         <div
           className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 no-print ${
             feedbackToast.type === 'error'
@@ -703,11 +740,58 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
             onChangeWeek(wk);
             setPeriodMode('SEMANAL');
           }}
+          onOpenDayInDailyView={(wk, dIdx) => {
+            if (wk !== schedule.week_start) {
+              onChangeWeek(wk);
+            }
+            setFocusedDayIndex(dIdx);
+            setPeriodMode('POR_DIA');
+          }}
           onRequireAuth={onRequireAuth}
           onDataChanged={onRefresh}
         />
-      ) : periodMode === 'ARRASTAR' ? (
+      ) : periodMode === 'POR_DIA' ? (
         <SectorDragDropBoard
+          cartorioName={cartorioName}
+          sectors={sectors}
+          employees={employees}
+          schedule={schedule}
+          isAdminUnlocked={isAdminUnlocked}
+          adminPassword={adminPassword}
+          initialDayIndex={focusedDayIndex}
+          onChangeWeek={onChangeWeek}
+          onRequireAuth={onRequireAuth}
+          onRefresh={onRefresh}
+          onNotify={showToast}
+          onOpenClearModal={() => {
+            setClearModalScope('SEMANAL');
+            setClearModalOpen(true);
+          }}
+        />
+      ) : periodMode === 'POR_SETOR' ? (
+        <BySectorScheduleView
+          cartorioName={cartorioName}
+          sectors={sectors}
+          employees={employees}
+          schedule={schedule}
+          isAdminUnlocked={isAdminUnlocked}
+          adminPassword={adminPassword}
+          initialSectorId={filterSectorId !== 'ALL' ? filterSectorId : undefined}
+          onChangeWeek={onChangeWeek}
+          onRequireAuth={onRequireAuth}
+          onRefresh={onRefresh}
+          onNotify={showToast}
+          onOpenClearModal={() => {
+            setClearModalScope('SEMANAL');
+            setClearModalOpen(true);
+          }}
+          onOpenDayView={(dIdx) => {
+            setFocusedDayIndex(dIdx);
+            setPeriodMode('POR_DIA');
+          }}
+        />
+      ) : periodMode === 'POR_FUNCIONARIO' ? (
+        <ByEmployeeScheduleView
           cartorioName={cartorioName}
           sectors={sectors}
           employees={employees}
@@ -718,9 +802,9 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
           onRequireAuth={onRequireAuth}
           onRefresh={onRefresh}
           onNotify={showToast}
-          onOpenClearModal={() => {
-            setClearModalScope('SEMANAL');
-            setClearModalOpen(true);
+          onOpenDayView={(dIdx) => {
+            setFocusedDayIndex(dIdx);
+            setPeriodMode('POR_DIA');
           }}
         />
       ) : (
@@ -1243,104 +1327,134 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                 </div>
               </div>
 
-              {/* Row 2 of Board Toolbar: Commercial Quick-Edit Interaction Modes + Search/Grouping */}
+              {/* Row 2 of Board Toolbar: Sub-mode Switcher (Quadro por Setor vs Grade Clássica) + Tools + Search */}
               {schedule.is_scheduled && (
               <div className="pt-3 border-t border-slate-100 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                {/* Interaction Tool Selector */}
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-600">Modo manual:</span>
-                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                {/* Sub-mode Toggle + Interaction Tool Selector */}
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1 p-1 bg-slate-900/5 border border-slate-200 rounded-lg">
                     <button
                       type="button"
-                      onClick={() => setEditTool('DETAIL')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'DETAIL'
-                          ? 'bg-white text-slate-900 shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <MousePointerClick className="w-3.5 h-3.5" />
-                      Detalhar
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setEditTool('SWAP_2_CLICKS')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'SWAP_2_CLICKS'
-                          ? 'bg-violet-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <ArrowLeftRight className="w-3.5 h-3.5" />
-                      Trocar (2 Cliques)
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setEditTool('PAINT_OFF')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'PAINT_OFF'
+                      onClick={() => setWeeklyDisplayMode('QUADRO_SETORES')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        weeklyDisplayMode === 'QUADRO_SETORES'
                           ? 'bg-slate-900 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                          : 'text-slate-700 hover:text-slate-900'
                       }`}
                     >
-                      <Paintbrush className="w-3.5 h-3.5" />
-                      Pincel Folga
+                      <Columns3 className="w-3.5 h-3.5" />
+                      Setores & Folgas (Arrastar)
                     </button>
-
                     <button
                       type="button"
-                      onClick={() => setEditTool('PAINT_WORK')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'PAINT_WORK'
-                          ? 'bg-emerald-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
+                      onClick={() => setWeeklyDisplayMode('GRADE_FUNCIONARIOS')}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        weeklyDisplayMode === 'GRADE_FUNCIONARIOS'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'text-slate-700 hover:text-slate-900'
                       }`}
                     >
-                      <Paintbrush className="w-3.5 h-3.5" />
-                      Pincel Titular
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setEditTool('PAINT_ASSIST')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'PAINT_ASSIST'
-                          ? 'bg-indigo-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <Paintbrush className="w-3.5 h-3.5" />
-                      Pincel Assistência
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setEditTool('PAINT_RESET')}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        editTool === 'PAINT_RESET'
-                          ? 'bg-amber-700 text-white shadow-xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Voltar Ciclo
+                      <Table2 className="w-3.5 h-3.5" />
+                      Grade por Funcionário
                     </button>
                   </div>
 
-                  {editTool === 'PAINT_ASSIST' && (
-                    <select
-                      value={paintAssistSectorId}
-                      onChange={(e) => setPaintAssistSectorId(Number(e.target.value))}
-                      className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-50 border border-indigo-300 text-indigo-900 rounded-lg focus:outline-none"
-                    >
-                      {sectors.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          Assistência → {s.code} ({s.name})
-                        </option>
-                      ))}
-                    </select>
+                  {weeklyDisplayMode === 'GRADE_FUNCIONARIOS' && (
+                    <>
+                      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('DETAIL')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'DETAIL'
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <MousePointerClick className="w-3.5 h-3.5" />
+                          Detalhar
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('SWAP_2_CLICKS')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'SWAP_2_CLICKS'
+                              ? 'bg-violet-700 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <ArrowLeftRight className="w-3.5 h-3.5" />
+                          Trocar (2 Cliques)
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('PAINT_OFF')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'PAINT_OFF'
+                              ? 'bg-slate-900 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Paintbrush className="w-3.5 h-3.5" />
+                          Pincel Folga
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('PAINT_WORK')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'PAINT_WORK'
+                              ? 'bg-emerald-700 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Paintbrush className="w-3.5 h-3.5" />
+                          Pincel Titular
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('PAINT_ASSIST')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'PAINT_ASSIST'
+                              ? 'bg-indigo-700 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <Paintbrush className="w-3.5 h-3.5" />
+                          Pincel Assistência
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setEditTool('PAINT_RESET')}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                            editTool === 'PAINT_RESET'
+                              ? 'bg-amber-700 text-white shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Voltar Ciclo
+                        </button>
+                      </div>
+
+                      {editTool === 'PAINT_ASSIST' && (
+                        <select
+                          value={paintAssistSectorId}
+                          onChange={(e) => setPaintAssistSectorId(Number(e.target.value))}
+                          className="px-2.5 py-1.5 text-xs font-semibold bg-indigo-50 border border-indigo-300 text-indigo-900 rounded-lg focus:outline-none"
+                        >
+                          {sectors.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              Assistência → {s.code} ({s.name})
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </>
                   )}
                 </div>
 
@@ -1372,34 +1486,36 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                     ))}
                   </select>
 
-                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
-                    <button
-                      type="button"
-                      onClick={() => setGroupBySector(true)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
-                        groupBySector ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      <Layers className="w-3.5 h-3.5" />
-                      Por Setor
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setGroupBySector(false)}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
-                        !groupBySector ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                      }`}
-                    >
-                      <List className="w-3.5 h-3.5" />
-                      Lista
-                    </button>
-                  </div>
+                  {weeklyDisplayMode === 'GRADE_FUNCIONARIOS' && (
+                    <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+                      <button
+                        type="button"
+                        onClick={() => setGroupBySector(true)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                          groupBySector ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        <Layers className="w-3.5 h-3.5" />
+                        Por Setor
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGroupBySector(false)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                          !groupBySector ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        <List className="w-3.5 h-3.5" />
+                        Lista
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
               )}
 
-              {/* Contextual Instruction Bar for Active Tool */}
-              {schedule.is_scheduled && (
+              {/* Contextual Instruction Bar for Classic Grid Tool */}
+              {schedule.is_scheduled && weeklyDisplayMode === 'GRADE_FUNCIONARIOS' && (
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 bg-slate-50 px-3 py-2 rounded-lg border border-slate-200">
                 <div>
                   {editTool === 'DETAIL' &&
@@ -1515,8 +1631,25 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                   </button>
                 </div>
               </div>
+            ) : weeklyDisplayMode === 'QUADRO_SETORES' ? (
+              <WeeklySectorMatrixDragBoard
+                sectors={sectors}
+                employees={employees}
+                schedule={schedule}
+                isAdminUnlocked={isAdminUnlocked}
+                adminPassword={adminPassword}
+                searchTerm={searchTerm}
+                filterSectorId={filterSectorId}
+                onRequireAuth={onRequireAuth}
+                onRefresh={onRefresh}
+                onNotify={showToast}
+                onSelectDayDetail={(dIdx) => {
+                  setFocusedDayIndex(dIdx);
+                  setPeriodMode('POR_DIA');
+                }}
+              />
             ) : (
-            /* Weekly Schedule Table */
+            /* Classic Weekly Schedule Table (Funcionários x Dias) */
             <div className="overflow-x-auto print-table-wrap">
               <table className="w-full text-left border-collapse">
                 <thead>

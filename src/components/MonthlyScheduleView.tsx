@@ -5,6 +5,7 @@ import {
   MonthScheduleResponse,
   DailyAssignment,
   DAY_SHORT_NAMES,
+  DayIndex,
 } from '../types';
 import { ClearScheduleModal } from './ClearScheduleModal';
 import {
@@ -44,6 +45,7 @@ interface MonthlyScheduleViewProps {
   isAdminUnlocked: boolean;
   adminPassword: string;
   onOpenWeekInWeeklyView: (weekStart: string) => void;
+  onOpenDayInDailyView?: (weekStart: string, dayIndex: DayIndex) => void;
   onRequireAuth: () => void;
   onDataChanged: () => void;
 }
@@ -56,6 +58,7 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
   isAdminUnlocked,
   adminPassword,
   onOpenWeekInWeeklyView,
+  onOpenDayInDailyView,
   onRequireAuth,
   onDataChanged,
 }) => {
@@ -1055,7 +1058,7 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
                   </th>
                 </tr>
 
-                {/* Row 2: Day Headers */}
+                {/* Row 2: Day Headers (Click any day to open Por Dia drag-and-drop board) */}
                 <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-semibold text-slate-600">
                   {monthData.days.map((d, idx) => {
                     const nextDay = monthData.days[idx + 1];
@@ -1063,15 +1066,27 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
                     return (
                       <th
                         key={d.date_str}
-                        title={d.is_holiday ? `Feriado: ${d.holiday_name}` : `${d.short_weekday} ${d.day_of_month}`}
-                        className={`py-1.5 px-1 text-center min-w-[44px] font-mono tabular-nums ${
+                        className={`p-0.5 text-center min-w-[44px] font-mono tabular-nums ${
                           d.is_holiday ? 'bg-sky-100 text-sky-900' : ''
                         } ${isWeekEndBorder ? 'border-r-2 border-slate-300' : 'border-r border-slate-200'}`}
                       >
-                        <div className="text-[9px] font-sans font-semibold opacity-75">{d.short_weekday.slice(0, 3)}</div>
-                        <div className="text-[11px] font-bold text-slate-900">
-                          {String(d.day_of_month).padStart(2, '0')}
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenDayInDailyView?.(d.week_start, d.day_index)}
+                          title={
+                            d.is_holiday
+                              ? `Feriado: ${d.holiday_name}`
+                              : `Clique para abrir ${d.short_weekday} (${d.day_of_month}/${month}) na visão Por Dia e arrastar funcionários entre setores`
+                          }
+                          className="w-full py-1 px-0.5 rounded hover:bg-slate-200/70 transition-colors"
+                        >
+                          <div className="text-[9px] font-sans font-semibold opacity-75">
+                            {d.short_weekday.slice(0, 3)}
+                          </div>
+                          <div className="text-[11px] font-bold text-slate-900 underline decoration-slate-300">
+                            {String(d.day_of_month).padStart(2, '0')}
+                          </div>
+                        </button>
                       </th>
                     );
                   })}

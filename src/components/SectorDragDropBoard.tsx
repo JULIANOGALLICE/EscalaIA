@@ -31,6 +31,7 @@ interface SectorDragDropBoardProps {
   schedule: WeekScheduleResponse;
   isAdminUnlocked: boolean;
   adminPassword: string;
+  initialDayIndex?: DayIndex;
   onChangeWeek: (newWeekStart: string) => void;
   onRequireAuth: () => void;
   onRefresh: () => void;
@@ -45,18 +46,25 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
   schedule,
   isAdminUnlocked,
   adminPassword,
+  initialDayIndex,
   onChangeWeek,
   onRequireAuth,
   onRefresh,
   onNotify,
   onOpenClearModal,
 }) => {
-  const [selectedDayIndex, setSelectedDayIndex] = useState<DayIndex>(0);
+  const [selectedDayIndex, setSelectedDayIndex] = useState<DayIndex>(initialDayIndex ?? 0);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [draggingEmployeeId, setDraggingEmployeeId] = useState<number | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const [busyEmployeeId, setBusyEmployeeId] = useState<number | null>(null);
   const [generatingWeek, setGeneratingWeek] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (typeof initialDayIndex === 'number') {
+      setSelectedDayIndex(initialDayIndex);
+    }
+  }, [initialDayIndex]);
 
   const handleGenerateWeek = async () => {
     if (!isAdminUnlocked) {
@@ -84,7 +92,7 @@ export const SectorDragDropBoard: React.FC<SectorDragDropBoardProps> = ({
     }
   };
 
-  // If the currently selected day becomes a holiday when switching weeks, keep selection valid
+  // If the currently selected day becomes invalid when switching weeks, keep selection valid
   useEffect(() => {
     const dayObj = schedule.days.find((d) => d.day_index === selectedDayIndex);
     if (!dayObj && schedule.days.length > 0) {
