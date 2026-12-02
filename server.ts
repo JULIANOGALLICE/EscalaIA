@@ -4,16 +4,55 @@ import Database from 'better-sqlite3';
 import { GoogleGenAI, Type, ThinkingLevel } from '@google/genai';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 
-dotenv.config();
+const serverDir = path.dirname(fileURLToPath(import.meta.url));
+const envCandidatePaths = Array.from(
+  new Set([
+    path.resolve(serverDir, '.env.local'),
+    path.resolve(serverDir, '.env'),
+    path.resolve(process.cwd(), '.env.local'),
+    path.resolve(process.cwd(), '.env'),
+  ])
+);
+for (const envFilePath of envCandidatePaths) {
+  if (fs.existsSync(envFilePath)) {
+    dotenv.config({ path: envFilePath, override: false });
+  }
+}
+
+function getServerGeminiApiKey(): string | null {
+  const cleanKey = (raw?: string): string | null => {
+    if (!raw) return null;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'MY_GEMINI_API_KEY') return null;
+    return trimmed;
+  };
+
+  const fromEnv = cleanKey(process.env.GEMINI_API_KEY) || cleanKey(process.env.GOOGLE_API_KEY);
+  if (fromEnv) return fromEnv;
+
+  // On VPS/PM2, re-read server-side .env files on demand in case .env was updated after boot
+  for (const envFilePath of envCandidatePaths) {
+    try {
+      if (!fs.existsSync(envFilePath)) continue;
+      const parsed = dotenv.parse(fs.readFileSync(envFilePath, 'utf8'));
+      const fromFile = cleanKey(parsed.GEMINI_API_KEY) || cleanKey(parsed.GOOGLE_API_KEY);
+      if (fromFile) return fromFile;
+    } catch {
+      // Ignore unreadable env file
+    }
+  }
+  return null;
+}
 
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 
 const dbPath = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
-  : path.resolve(process.cwd(), 'cartorio_escala.db');
+  : path.resolve(serverDir, 'cartorio_escala.db');
 const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -2302,10 +2341,11 @@ app.post('/api/ai/optimize-schedule', verifyAdminPassword, async (req: Request, 
 
     const currentSchedule = computeWeekSchedule(weekStart, true, true);
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = getServerGeminiApiKey();
     if (!apiKey) {
       res.status(500).json({
-        error: 'Chave GEMINI_API_KEY não configurada no servidor. Verifique o painel Settings > Secrets.',
+        error:
+          'Chave GEMINI_API_KEY não configurada no servidor. Na VPS, defina GEMINI_API_KEY=... no arquivo .env da pasta da aplicação e reinicie o PM2 (ou configure em Settings > Secrets no AI Studio).',
       });
       return;
     }
@@ -2687,10 +2727,11 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = getServerGeminiApiKey();
     if (!apiKey) {
       res.status(500).json({
-        error: 'Chave GEMINI_API_KEY não configurada no servidor. Verifique o painel Settings > Secrets.',
+        error:
+          'Chave GEMINI_API_KEY não configurada no servidor. Na VPS, defina GEMINI_API_KEY=... no arquivo .env da pasta da aplicação e reinicie o PM2 (ou configure em Settings > Secrets no AI Studio).',
       });
       return;
     }
@@ -3562,7 +3603,7 @@ app.use('/api', (_req: Request, res: Response) => {
 // Vite middleware in development, or static serving in production
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
-  const distPath = path.resolve(process.cwd(), 'dist');
+  const distPath = path.resolve(serverDir, 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
   const isCompiledServer = Boolean(process.argv[1]?.endsWith('server.js'));
   const isProd = process.env.NODE_ENV === 'production' || isCompiledServer;
