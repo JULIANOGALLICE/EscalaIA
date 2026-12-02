@@ -346,22 +346,24 @@ interface ParsedEmployee {
 }
 
 function getAllEmployees(): ParsedEmployee[] {
-  const rows = db.prepare('SELECT * FROM employees ORDER BY primary_sector_id ASC, name ASC').all() as RawEmployee[];
-  return rows.map((r) => ({
-    id: r.id,
-    name: r.name,
-    role: r.role,
-    primary_sector_id: r.primary_sector_id,
-    secondary_sector_ids: JSON.parse(r.secondary_sector_ids || '[]'),
-    base_day_off_index: r.base_day_off_index,
-    day_off_auto: r.day_off_auto !== 0,
-    can_sign: r.can_sign === 1,
-    paired_employee_id: r.paired_employee_id,
-    pair_reason: r.pair_reason,
-    pair_mode: (r.pair_mode === 'ESTRITO' ? 'ESTRITO' : 'PREFERENCIAL') as 'PREFERENCIAL' | 'ESTRITO',
-    active: r.active === 1,
-    notes: r.notes,
-  }));
+  const rows = db.prepare('SELECT * FROM employees ORDER BY name COLLATE NOCASE ASC').all() as RawEmployee[];
+  return rows
+    .map((r) => ({
+      id: r.id,
+      name: r.name,
+      role: r.role,
+      primary_sector_id: r.primary_sector_id,
+      secondary_sector_ids: JSON.parse(r.secondary_sector_ids || '[]'),
+      base_day_off_index: r.base_day_off_index,
+      day_off_auto: r.day_off_auto !== 0,
+      can_sign: r.can_sign === 1,
+      paired_employee_id: r.paired_employee_id,
+      pair_reason: r.pair_reason,
+      pair_mode: (r.pair_mode === 'ESTRITO' ? 'ESTRITO' : 'PREFERENCIAL') as 'PREFERENCIAL' | 'ESTRITO',
+      active: r.active === 1,
+      notes: r.notes,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' }));
 }
 
 function getAllSectors() {
@@ -1678,6 +1680,125 @@ app.post('/api/schedule/reset-week', verifyAdminPassword, (req: Request, res: Re
   res.json({ success: true });
 });
 
+// 7f. Clear Schedule Overrides by Scope: SEMANAL, MENSAL, PERIODO (date range), or TOTAL
+app.post('/api/schedule/clear', verifyAdminPassword, (req: Request, res: Response) => {
+  try {
+    const scope = String(req.body.scope || '').toUpperCase();
+    const isoDateRegex = /^\d{4}-\d{2}-\d{2}$/;
+
+    if (scope === 'SEMANAL') {
+      const weekStart = getMondayOfDate(req.body.week_start);
+      const result = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
+      res.json({
+        success: true,
+        scope,
+        cleared_overrides: result.changes,
+        message: `Escala da semana (${weekStart.split('-').reverse().join('/')}) limpa (${result.changes} ajuste(s) removido(s)).`,
+      });
+      return;
+    }
+
+    if (scope === 'MENSAL') {
+      const year = parseInt(String(req.body.year || ''), 10);
+      const month = parseInt(String(req.body.month || ''), 10);
+      if (!Number.isInteger(year) || year < 2020 || year > 2100 || !Number.isInteger(month) || month < 1 || month > 12) {
+        res.status(400).json({ error: 'Informe um mês e ano válidos para limpar a escala mensal.' });
+        return;
+      }
+      const lastDay = new Date(Date.UTC(year, month, 0, 12, 0, 0)).getUTCDate();
+      let cleared = 0;
+      const clearMonthTx = db.transaction(() => {
+        const delStmt = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ? AND day_index = ?');
+        for (let d = 1; d <= lastDay; d++) {
+          const dt = new Date(Date.UTC(year, month - 1, d, 12, 0, 0));
+          const utcDay = dt.getUTCDay();
+          if (utcDay === 0) continue; // Sunday
+          const dateStr = formatISODate(dt);
+          const wkStart = getMondayOfDate(dateStr);
+          const dayIdx = utcDay - 1;
+          cleared += delStmt.run(wkStart, dayIdx).changes;
+        }
+      });
+      clearMonthTx();
+      res.json({
+        success: true,
+        scope,
+        cleared_overrides: cleared,
+        message: `Escala de ${MONTH_NAMES_PT[month - 1]} ${year} limpa (${cleared} ajuste(s) removido(s)).`,
+      });
+      return;
+    }
+
+    if (scope === 'PERIODO') {
+      const startDate = String(req.body.start_date || '').trim();
+      const endDate = String(req.body.end_date || '').trim();
+      if (!isoDateRegex.test(startDate) || !isoDateRegex.test(endDate)) {
+        res.status(400).json({ error: 'Informe data inicial e data final válidas (AAAA-MM-DD).' });
+        return;
+      }
+      const dStart = parseISODate(startDate);
+      const dEnd = parseISODate(endDate);
+      if (dStart.getTime() > dEnd.getTime()) {
+        res.status(400).json({ error: 'A data inicial deve ser anterior ou igual à data final.' });
+        return;
+      }
+      const spanDays = Math.round((dEnd.getTime() - dStart.getTime()) / (24 * 60 * 60 * 1000)) + 1;
+      if (spanDays > 1096) {
+        res.status(400).json({ error: 'Selecione um período de no máximo 3 anos por vez.' });
+        return;
+      }
+      let cleared = 0;
+      const clearPeriodTx = db.transaction(() => {
+        const delStmt = db.prepare('DELETE FROM schedule_overrides WHERE week_start = ? AND day_index = ?');
+        for (let offset = 0; offset < spanDays; offset++) {
+          const dt = new Date(dStart.getTime() + offset * 24 * 60 * 60 * 1000);
+          const utcDay = dt.getUTCDay();
+          if (utcDay === 0) continue;
+          const dateStr = formatISODate(dt);
+          const wkStart = getMondayOfDate(dateStr);
+          const dayIdx = utcDay - 1;
+          cleared += delStmt.run(wkStart, dayIdx).changes;
+        }
+      });
+      clearPeriodTx();
+      res.json({
+        success: true,
+        scope,
+        cleared_overrides: cleared,
+        message: `Escala do período ${startDate.split('-').reverse().join('/')} a ${endDate.split('-').reverse().join('/')} limpa (${cleared} ajuste(s) removido(s)).`,
+      });
+      return;
+    }
+
+    if (scope === 'TOTAL') {
+      const resetCycleAndSwaps = Boolean(req.body.reset_cycle_and_swaps);
+      let cleared = 0;
+      const clearAllTx = db.transaction(() => {
+        cleared = db.prepare('DELETE FROM schedule_overrides').run().changes;
+        if (resetCycleAndSwaps) {
+          db.prepare('DELETE FROM swap_logs').run();
+          setSetting('cycle_offset_adjust', '0');
+        }
+      });
+      clearAllTx();
+      res.json({
+        success: true,
+        scope,
+        cleared_overrides: cleared,
+        message: resetCycleAndSwaps
+          ? `Escala total e histórico de trocas limpos (${cleared} ajuste(s) removido(s)). Pessoas, setores, férias e feriados foram preservados.`
+          : `Escala total limpa (${cleared} ajuste(s) removido(s)). Pessoas, setores, férias e feriados foram preservados.`,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Tipo de limpeza inválido. Use SEMANAL, MENSAL, PERIODO ou TOTAL.' });
+  } catch (error: any) {
+    console.error('Error in /api/schedule/clear:', error);
+    res.status(500).json({ error: error.message || 'Erro ao limpar escala.' });
+  }
+});
+
 // 8. Automatic Shift / Day-Off Swap Finder & Executor
 app.get('/api/schedule/swap-candidates', (req: Request, res: Response) => {
   try {
@@ -2009,9 +2130,63 @@ app.post('/api/ai/optimize-schedule', verifyAdminPassword, async (req: Request, 
     });
 
     const sectorByIdForAi = new Map(sectors.map((s) => [s.id, s]));
+    const weekEnd = addDays(weekStart, 5);
+
+    // Build history from the previous 4 weeks so the AI observes prior schedules & distributes Mon–Sat days off fairly
+    const previousWeeksSchedules = [4, 3, 2, 1].map((weeksBack) => {
+      const prevWk = addDays(weekStart, -7 * weeksBack);
+      return computeWeekSchedule(prevWk, true);
+    });
+
+    const historicoSemanasAnteriores = employees.map((emp) => {
+      const folgasRecentes: { semana: string; day_index: number; dia: string }[] = [];
+      let assistenciasRecentes = 0;
+      for (const prevSched of previousWeeksSchedules) {
+        const empAssigns = prevSched.assignments.filter((a) => a.employee_id === emp.id);
+        const offCell = empAssigns.find((a) => a.status === 'FOLGA_CICLO' || a.status === 'FOLGA_TROCADA');
+        if (offCell) {
+          folgasRecentes.push({
+            semana: prevSched.week_start,
+            day_index: offCell.day_index,
+            dia: DAY_SHORT[offCell.day_index],
+          });
+        }
+        assistenciasRecentes += empAssigns.filter((a) => a.is_assistance).length;
+      }
+      const lastOff = folgasRecentes[folgasRecentes.length - 1];
+      const expectedNextDayOff = lastOff ? (lastOff.day_index + 1) % 6 : getCyclicDayOff(emp.base_day_off_index, currentSchedule.week_offset);
+      return {
+        employee_id: emp.id,
+        nome: emp.name,
+        folgas_ultimas_4_semanas: folgasRecentes,
+        folga_semana_imediatamente_anterior: lastOff ? `${lastOff.dia} (índice ${lastOff.day_index})` : 'Sem histórico anterior',
+        proximo_dia_folga_esperado_seg_a_sab: `${DAY_SHORT[expectedNextDayOff]} (índice ${expectedNextDayOff})`,
+        proximo_dia_folga_esperado_index: expectedNextDayOff,
+        assistencias_ultimas_4_semanas: assistenciasRecentes,
+      };
+    });
+
+    // Capture ALL vacation days in this week (including partial-week vacations starting mid-week!)
+    const feriasDetalhadasNaSemana = employees
+      .map((emp) => {
+        const vacDays = currentSchedule.assignments
+          .filter((a) => a.employee_id === emp.id && a.status === 'FERIAS')
+          .map((a) => ({ day_index: a.day_index, dia: DAY_SHORT[a.day_index], data: a.date_str }));
+        if (vacDays.length === 0) return null;
+        return {
+          employee_id: emp.id,
+          nome: emp.name,
+          setor_id: emp.primary_sector_id,
+          setor_nome: sectorByIdForAi.get(emp.primary_sector_id)?.name || '',
+          assina_pelo_setor: emp.can_sign,
+          dias_em_ferias_na_semana: vacDays,
+        };
+      })
+      .filter(Boolean);
 
     const promptContext = {
       semana_inicio: weekStart,
+      semana_fim: weekEnd,
       week_offset: currentSchedule.week_offset,
       etapa_ciclo: currentSchedule.cycle_step_label,
       objetivo_gestor: customGoal,
@@ -2037,31 +2212,42 @@ app.post('/api/ai/optimize-schedule', verifyAdminPassword, async (req: Request, 
         })),
         assina_pelo_setor: e.can_sign,
         dia_folga_definido_pela_ia: e.day_off_auto,
-        base_day_off_index_atual: e.base_day_off_index,
-        folga_ciclo_nesta_semana: getCyclicDayOff(e.base_day_off_index, currentSchedule.week_offset),
+        folga_atual_nesta_semana_index: getCyclicDayOff(e.base_day_off_index, currentSchedule.week_offset),
+        folga_atual_nesta_semana_dia: DAY_SHORT[getCyclicDayOff(e.base_day_off_index, currentSchedule.week_offset)],
         par_folga_conjunta_id: e.paired_employee_id,
         motivo_par: e.pair_reason,
         modo_par: e.pair_mode,
       })),
-      colaboradores_em_ferias: currentSchedule.assignments.filter((a) => a.status === 'FERIAS' && a.day_index === 0).map((a) => ({
-        employee_id: a.employee_id,
-        nome: a.employee_name,
-        setor_id: a.primary_sector_id,
-        assina_pelo_setor: a.can_sign,
-      })),
+      historico_semanas_anteriores_por_colaborador: historicoSemanasAnteriores,
+      colaboradores_em_ferias_nesta_semana: feriasDetalhadasNaSemana,
       feriados_serventia_fechada_nesta_semana: currentSchedule.days
         .filter((d) => d.is_holiday)
-        .map((d) => ({ day_index: d.day_index, data: d.date_str, nome: d.holiday_name })),
+        .map((d) => ({ day_index: d.day_index, dia: DAY_SHORT[d.day_index], data: d.date_str, nome: d.holiday_name })),
     };
 
-    const promptText = `Você é um Especialista em Gestão Operacional de Cartórios e Tabelionatos no Brasil (turno único).
-Realize a organização inteligente da escala semanal (${weekStart}) dos colaboradores cadastrados:
-1. REGRA OBRIGATÓRIA DE ASSINATURA (PRIORIDADE MÁXIMA): Todo setor com 'exige_escrevente_que_assina: true' DEVE ter pelo menos 1 colaborador com 'assina_pelo_setor: true' trabalhando em TODOS os dias úteis em que a serventia estiver aberta (0=Segunda a 5=Sábado, exceto dias em 'feriados_serventia_fechada_nesta_semana'). NUNCA coloque todos os escreventes que assinam de um mesmo setor folgando no mesmo dia. Se um setor tiver apenas 1 escrevente que assina (ou ficar sem assinatura por férias), aloque em 'alocacoes_recomendadas' (status 'ASSISTENCIA') um colaborador de outro setor que tenha 'assina_pelo_setor: true' e aquele setor em 'setores_assistencia_por_ordem_prioridade' — SEM deixar o setor de origem sem assinatura.
-2. FERIADOS: Não gere alocações de trabalho ou assistência nos dias listados em 'feriados_serventia_fechada_nesta_semana', pois a serventia estará fechada.
-3. DISTRIBUIÇÃO DO CICLO DE FOLGAS ('ciclo_base_folgas'): Defina o melhor 'base_day_off_index' (0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado) para cada colaborador (especialmente os com 'dia_folga_definido_pela_ia: true'), espalhando as folgas de quem é do mesmo setor em dias diferentes da semana para minimizar impacto operacional.
-4. DUPLAS DE FOLGA CONJUNTA: Se dois colaboradores possuem 'par_folga_conjunta_id' apontando um para o outro, atribua o MESMO 'base_day_off_index' para ambos folgarem juntos (exceto se ambos forem os únicos escreventes que assinam do mesmo setor).
-5. ASSISTÊNCIA INTERSETORIAL COM ORDEM DE PRIORIDADE ('alocacoes_recomendadas'): Cada colaborador possui 'setores_assistencia_por_ordem_prioridade' (1ª Ajuda, 2ª Ajuda, 3ª Ajuda...). Sempre que um setor precisar de assistência, respeite a ordem de prioridade cadastrada: escale primeiro quem tem aquele setor como 1ª Ajuda (ordem_prioridade: 1), depois como 2ª Ajuda (ordem_prioridade: 2), depois 3ª Ajuda (ordem_prioridade: 3), mencionando na justificativa a prioridade utilizada (ex.: "1ª opção de ajuda de Mateus").
-6. Forneça um resumo executivo destacando a cobertura de escreventes que assinam, a ordem de prioridade nas assistências, feriados, duplas, férias e dicas práticas.
+    const promptText = `Você é um Especialista em Gestão Operacional de Cartórios e Tabelionatos no Brasil (turno único, Segunda a Sábado).
+Realize a organização inteligente da escala semanal (${weekStart} a ${weekEnd}) dos colaboradores cadastrados:
+
+1. RESPEITO ABSOLUTO A FÉRIAS E FERIADOS:
+   - FERIADOS ('feriados_serventia_fechada_nesta_semana'): A serventia estará FECHADA nesses dias. NUNCA gere alocações de trabalho ou assistência nesses dias e evite desperdiçar a folga rotativa de alguém em dia de feriado se houver outra distribuição equilibrada nos dias abertos.
+   - FÉRIAS ('colaboradores_em_ferias_nesta_semana'): NUNCA escale quem está em férias para trabalhar, assinar ou prestar assistência nos dias listados em 'dias_em_ferias_na_semana'. Considere a ausência dessa pessoa para cobrir o setor dela com quem estiver ativo.
+
+2. CONTINUIDADE DAS ESCALAS ANTERIORES & DISTRIBUIÇÃO DE FOLGAS DE SEGUNDA A SÁBADO ('folgas_semana'):
+   - Observe atentamente 'historico_semanas_anteriores_por_colaborador' (folgas das últimas 4 semanas e 'proximo_dia_folga_esperado_index').
+   - A folga semanal DEVE avançar de forma justa pelos dias da semana de Segunda a Sábado (0=Segunda → 1=Terça → 2=Quarta → 3=Quinta → 4=Sexta → 5=Sábado → volta para 0=Segunda). Evite repetir o mesmo dia da semana de folga da semana imediatamente anterior.
+   - Em cada setor, distribua as folgas da equipe de forma espalhada entre Segunda (0) e Sábado (5) para que nunca faltem pessoas no mesmo dia.
+   - Informe em 'folgas_semana' o 'dia_folga_nesta_semana' EXATO (0=Segunda a 5=Sábado) que cada colaborador deve folgar NESTA SEMANA (${weekStart}).
+
+3. REGRA OBRIGATÓRIA DE ASSINATURA (PRIORIDADE MÁXIMA):
+   - Todo setor com 'exige_escrevente_que_assina: true' DEVE ter pelo menos 1 colaborador com 'assina_pelo_setor: true' trabalhando em TODOS os dias abertos (0=Segunda a 5=Sábado, exceto feriados). NUNCA coloque todos os escreventes que assinam de um setor folgando no mesmo dia. Se um setor ficar sem escrevente que assina (por folga ou férias), aloque em 'alocacoes_recomendadas' (status 'ASSISTENCIA') um colaborador ativo de outro setor com 'assina_pelo_setor: true' e aquele setor em 'setores_assistencia_por_ordem_prioridade' — sem deixar o setor de origem sem assinatura.
+
+4. DUPLAS DE FOLGA CONJUNTA:
+   - Se dois colaboradores possuem 'par_folga_conjunta_id' apontando um para o outro, atribua o MESMO 'dia_folga_nesta_semana' para ambos (exceto se ambos forem os únicos escreventes que assinam do mesmo setor).
+
+5. ASSISTÊNCIA INTERSETORIAL COM ORDEM DE PRIORIDADE ('alocacoes_recomendadas'):
+   - Respeite rigorosamente 'setores_assistencia_por_ordem_prioridade' (1ª Ajuda → 2ª Ajuda → 3ª Ajuda) e prefira quem teve menos assistências nas últimas 4 semanas. Mencione a prioridade usada na justificativa.
+
+6. Forneça um resumo executivo explicando como as escalas anteriores, férias, feriados, distribuição Segunda–Sábado e prioridades de ajuda foram aplicados.
 
 Dados do Cartório:
 ${JSON.stringify(promptContext, null, 2)}`;
@@ -2071,32 +2257,32 @@ ${JSON.stringify(promptContext, null, 2)}`;
       properties: {
         resumo_executivo: {
           type: Type.STRING,
-          description: 'Resumo claro da organização realizada pela IA e como o impacto nos setores foi minimizado.',
+          description: 'Resumo claro da organização realizada pela IA considerando escalas anteriores, férias, feriados e distribuição de Segunda a Sábado.',
         },
         nivel_risco_semanal: {
           type: Type.STRING,
           description: 'BAIXO, MODERADO ou ALTO',
         },
-        ciclo_base_folgas: {
+        folgas_semana: {
           type: Type.ARRAY,
-          description: 'Dia base de folga (0=Segunda a 5=Sábado) definido para cada colaborador iniciar o ciclo rotativo.',
+          description: 'Dia de folga exato NESTA SEMANA (0=Segunda a 5=Sábado) para cada colaborador, seguindo a sequência das semanas anteriores.',
           items: {
             type: Type.OBJECT,
             properties: {
               employee_id: {
                 type: Type.INTEGER,
               },
-              base_day_off_index: {
+              dia_folga_nesta_semana: {
                 type: Type.INTEGER,
                 description: '0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado',
               },
             },
-            required: ['employee_id', 'base_day_off_index'],
+            required: ['employee_id', 'dia_folga_nesta_semana'],
           },
         },
         alocacoes_recomendadas: {
           type: Type.ARRAY,
-          description: 'Lista de alocações dinâmicas de assistência intersetorial na semana.',
+          description: 'Lista de alocações dinâmicas de assistência intersetorial na semana (nunca em feriados ou férias).',
           items: {
             type: Type.OBJECT,
             properties: {
@@ -2130,7 +2316,7 @@ ${JSON.stringify(promptContext, null, 2)}`;
           items: { type: Type.STRING },
         },
       },
-      required: ['resumo_executivo', 'nivel_risco_semanal', 'ciclo_base_folgas', 'alocacoes_recomendadas', 'analise_duplas_e_ferias', 'dicas_operacionais'],
+      required: ['resumo_executivo', 'nivel_risco_semanal', 'folgas_semana', 'alocacoes_recomendadas', 'analise_duplas_e_ferias', 'dicas_operacionais'],
     };
 
     // Retry with exponential backoff across free-tier models to handle transient 503 UNAVAILABLE / high-demand spikes
@@ -2189,51 +2375,68 @@ ${JSON.stringify(promptContext, null, 2)}`;
     if (applyChanges) {
       const validEmpIds = new Set(employees.map((e) => e.id));
       const validSecIds = new Set(sectors.map((s) => s.id));
+      const weekOffset = currentSchedule.week_offset;
 
-      // 1. Apply initial / optimized cycle base_day_off_index for employees
-      if (Array.isArray(parsed.ciclo_base_folgas) && parsed.ciclo_base_folgas.length > 0) {
-        const updateBaseDay = db.prepare('UPDATE employees SET base_day_off_index = ? WHERE id = ?');
-        for (const item of parsed.ciclo_base_folgas) {
-          const empId = Number(item.employee_id);
-          const dayIdx = Number(item.base_day_off_index);
-          if (validEmpIds.has(empId) && dayIdx >= 0 && dayIdx <= 5) {
-            updateBaseDay.run(dayIdx, empId);
+      const applyWeekTx = db.transaction(() => {
+        // 1. Convert the AI's exact target-week day off (0=Seg..5=Sáb) into exact base_day_off_index accounting for weekOffset
+        const folgasList = Array.isArray(parsed.folgas_semana) ? parsed.folgas_semana : [];
+        if (folgasList.length > 0) {
+          const updateBaseDay = db.prepare('UPDATE employees SET base_day_off_index = ? WHERE id = ?');
+          for (const item of folgasList) {
+            const empId = Number(item.employee_id);
+            const targetWeekDayOff = Number(item.dia_folga_nesta_semana);
+            if (validEmpIds.has(empId) && Number.isInteger(targetWeekDayOff) && targetWeekDayOff >= 0 && targetWeekDayOff <= 5) {
+              const calibratedBase = (((targetWeekDayOff - weekOffset) % 6) + 6) % 6;
+              updateBaseDay.run(calibratedBase, empId);
+            }
+          }
+          // Clear old overrides for this week so the freshly organized cycle takes effect cleanly
+          db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
+        }
+
+        // 2. Apply recommended cross-sector assistance allocations (strictly blocking holidays, vacations, and day offs)
+        if (Array.isArray(parsed.alocacoes_recomendadas)) {
+          const refreshedEmployees = getAllEmployees().filter((e) => e.active);
+          const refreshedSchedule = computeWeekSchedule(weekStart, false);
+          const upsert = db.prepare(`
+            INSERT INTO schedule_overrides (week_start, day_index, employee_id, status, assigned_sector_id, is_assistance, note)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(week_start, day_index, employee_id)
+            DO UPDATE SET status = excluded.status, assigned_sector_id = excluded.assigned_sector_id,
+                          is_assistance = excluded.is_assistance, note = excluded.note
+          `);
+
+          for (const rec of parsed.alocacoes_recomendadas) {
+            const dayIdx = Number(rec.day_index);
+            const empId = Number(rec.employee_id);
+            const secId = Number(rec.assigned_sector_id);
+            if (Number.isInteger(dayIdx) && dayIdx >= 0 && dayIdx <= 5 && validEmpIds.has(empId) && validSecIds.has(secId)) {
+              const emp = refreshedEmployees.find((e) => e.id === empId);
+              const currentAssign = refreshedSchedule.assignments.find(
+                (a) => a.employee_id === empId && a.day_index === dayIdx
+              );
+              // Strictly never override holidays, vacations, or cyclic day offs
+              if (!emp || !currentAssign || currentAssign.status === 'FERIADO' || currentAssign.status === 'FERIAS' || currentAssign.status === 'FOLGA_CICLO') {
+                continue;
+              }
+
+              const isAssist = secId !== emp.primary_sector_id || rec.status === 'ASSISTENCIA' ? 1 : 0;
+              const finalStatus = isAssist ? 'ASSISTENCIA' : 'TRABALHANDO';
+              upsert.run(
+                weekStart,
+                dayIdx,
+                empId,
+                finalStatus,
+                secId,
+                isAssist,
+                `[IA] ${String(rec.justificativa || 'Alocação inteligente').slice(0, 260)}`
+              );
+            }
           }
         }
-        // Clear old overrides for this week so the freshly organized cycle takes effect cleanly
-        db.prepare('DELETE FROM schedule_overrides WHERE week_start = ?').run(weekStart);
-      }
+      });
 
-      // 2. Apply recommended cross-sector assistance allocations
-      if (Array.isArray(parsed.alocacoes_recomendadas)) {
-        const refreshedEmployees = getAllEmployees().filter((e) => e.active);
-        const refreshedSchedule = computeWeekSchedule(weekStart, false);
-        const upsert = db.prepare(`
-          INSERT INTO schedule_overrides (week_start, day_index, employee_id, status, assigned_sector_id, is_assistance, note)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(week_start, day_index, employee_id)
-          DO UPDATE SET status = excluded.status, assigned_sector_id = excluded.assigned_sector_id,
-                        is_assistance = excluded.is_assistance, note = excluded.note
-        `);
-
-        for (const rec of parsed.alocacoes_recomendadas) {
-          const dayIdx = Number(rec.day_index);
-          const empId = Number(rec.employee_id);
-          const secId = Number(rec.assigned_sector_id);
-          if (dayIdx >= 0 && dayIdx <= 5 && validEmpIds.has(empId) && validSecIds.has(secId)) {
-            const emp = refreshedEmployees.find((e) => e.id === empId)!;
-            const currentAssign = refreshedSchedule.assignments.find(
-              (a) => a.employee_id === empId && a.day_index === dayIdx
-            );
-            // Do not override if day is a holiday or employee is on vacation or cyclic day off
-            if (!currentAssign || currentAssign.status === 'FERIADO' || currentAssign.status === 'FERIAS' || currentAssign.status === 'FOLGA_CICLO') continue;
-
-            const isAssist = secId !== emp.primary_sector_id || rec.status === 'ASSISTENCIA' ? 1 : 0;
-            const finalStatus = isAssist ? 'ASSISTENCIA' : 'TRABALHANDO';
-            upsert.run(weekStart, dayIdx, empId, finalStatus, secId, isAssist, `[IA] ${rec.justificativa || 'Alocação inteligente'}`);
-          }
-        }
-      }
+      applyWeekTx();
     }
 
     const updatedSchedule = computeWeekSchedule(weekStart, true);
@@ -2318,8 +2521,19 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
       let diasFerias = 0;
       let ultimoDiaFolgaSemanaFinal: string | null = null;
       let ultimoDiaFolgaIndex: number | null = null;
+      const folgasSemanasAnteriores: { semana: string; day_index: number; dia: string }[] = [];
 
       for (const w of prevMonthSchedule.weeks) {
+        const weekOff = w.schedule.assignments.find(
+          (a) => a.employee_id === emp.id && (a.status === 'FOLGA_CICLO' || a.status === 'FOLGA_TROCADA')
+        );
+        if (weekOff) {
+          folgasSemanasAnteriores.push({
+            semana: w.week_start,
+            day_index: weekOff.day_index,
+            dia: DAY_SHORT[weekOff.day_index],
+          });
+        }
         for (const a of w.schedule.assignments) {
           if (a.employee_id !== emp.id || !prevMonthDateSet.has(a.date_str)) continue;
           if (a.status === 'TRABALHANDO') diasTrabalhados++;
@@ -2348,8 +2562,14 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
         }
       }
 
+      const firstTargetWeek = targetMonthSchedule.weeks[0];
+      const sameBorderWeek = lastPrevWeek && firstTargetWeek && lastPrevWeek.week_start === firstTargetWeek.week_start;
       const proximoDiaEsperadoInicioMes =
-        ultimoDiaFolgaIndex !== null ? ((ultimoDiaFolgaIndex + 1) % 6) : emp.base_day_off_index;
+        ultimoDiaFolgaIndex !== null
+          ? sameBorderWeek
+            ? ultimoDiaFolgaIndex
+            : (ultimoDiaFolgaIndex + 1) % 6
+          : emp.base_day_off_index;
 
       return {
         employee_id: emp.id,
@@ -2361,13 +2581,15 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
           dias_em_assistencia_outro_setor: diasAssistencia,
           dias_folga: diasFolga,
           dias_ferias: diasFerias,
+          sequencia_folgas_semanas_mes_anterior: folgasSemanasAnteriores,
           folga_na_ultima_semana_do_mes_anterior: ultimoDiaFolgaSemanaFinal,
           folga_esperada_1a_semana_deste_mes_pela_continuidade: DAY_SHORT[proximoDiaEsperadoInicioMes],
+          folga_esperada_1a_semana_index: proximoDiaEsperadoInicioMes,
         },
       };
     });
 
-    // Identify any deficit or missing-signer days across the target month's weeks
+    // Identify any deficit, missing-signer days, partial/full vacations, and holidays across the target month's weeks
     const targetMonthDateSet = new Set(targetMonthSchedule.days.map((d) => d.date_str));
     const semanasDoMesAlvo = targetMonthSchedule.weeks.map((w, idx) => {
       const deficits = w.schedule.sector_metrics
@@ -2383,13 +2605,29 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
           falta_escrevente_que_assina: m.missing_signer,
         }));
 
-      const feriasNaSemana = w.schedule.assignments
-        .filter((a) => a.status === 'FERIAS' && a.day_index === 0)
-        .map((a) => ({ employee_id: a.employee_id, nome: a.employee_name, setor_id: a.primary_sector_id }));
+      // Collect ALL vacation days across Mon..Sat (including partial-week vacations)
+      const vacByEmp = new Map<number, { employee_id: number; nome: string; setor_id: number; dias_ferias: { day_index: number; dia: string; data: string }[] }>();
+      for (const a of w.schedule.assignments) {
+        if (a.status !== 'FERIAS') continue;
+        if (!vacByEmp.has(a.employee_id)) {
+          vacByEmp.set(a.employee_id, {
+            employee_id: a.employee_id,
+            nome: a.employee_name,
+            setor_id: a.primary_sector_id,
+            dias_ferias: [],
+          });
+        }
+        vacByEmp.get(a.employee_id)!.dias_ferias.push({
+          day_index: a.day_index,
+          dia: DAY_SHORT[a.day_index],
+          data: a.date_str,
+        });
+      }
+      const feriasNaSemana = Array.from(vacByEmp.values());
 
       const feriadosNaSemana = w.schedule.days
         .filter((d) => d.is_holiday && targetMonthDateSet.has(d.date_str))
-        .map((d) => ({ day_index: d.day_index, data: d.date_str, nome: d.holiday_name }));
+        .map((d) => ({ day_index: d.day_index, dia: DAY_SHORT[d.day_index], data: d.date_str, nome: d.holiday_name }));
 
       return {
         ordem_semana_no_mes: idx + 1,
@@ -2418,6 +2656,7 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
       mes_alvo: targetMonthSchedule.month_label,
       ano_alvo: targetYear,
       mes_numero: targetMonth,
+      primeira_semana_mes_alvo: targetMonthSchedule.weeks[0]?.week_start || '',
       considerar_historico_mes_anterior: considerPrevMonth,
       mes_anterior_referencia: prevMonthSchedule.month_label,
       resumo_geral_mes_anterior: prevMonthSchedule.summary,
@@ -2443,7 +2682,6 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
           setor_nome: sectorByIdForMonthAi.get(sid)?.name || '',
         })),
         assina_pelo_setor: e.can_sign,
-        base_day_off_index_atual: e.base_day_off_index,
         par_folga_conjunta_id: e.paired_employee_id,
         modo_par: e.pair_mode,
       })),
@@ -2451,28 +2689,30 @@ app.post('/api/ai/optimize-month', verifyAdminPassword, async (req: Request, res
       semanas_do_mes_alvo: semanasDoMesAlvo,
     };
 
-    const promptText = `Você é um Especialista em Gestão Operacional de Cartórios e Tabelionatos no Brasil (turno único).
+    const promptText = `Você é um Especialista em Gestão Operacional de Cartórios e Tabelionatos no Brasil (turno único, Segunda a Sábado).
 Sua missão é montar e otimizar a ESCALA MENSAL COMPLETA do mês selecionado (${targetMonthSchedule.month_label}), analisando e dando continuidade justa à escala do MÊS ANTERIOR (${prevMonthSchedule.month_label}):
 
-1. CONTINUIDADE DO MÊS ANTERIOR (${prevMonthSchedule.month_label} → ${targetMonthSchedule.month_label}):
-   - Verifique em 'historico_mes_anterior_por_colaborador' como cada colaborador terminou a última semana do mês anterior ('folga_na_ultima_semana_do_mes_anterior') e quantas vezes ele já prestou assistência fora do seu setor ('dias_em_assistencia_outro_setor').
-   - Mantenha a progressão contínua do ciclo rotativo (quem folgou na Segunda na última semana do mês anterior avança para Terça na semana seguinte, e assim por diante até Sábado, reiniciando em Segunda). Ajuste 'ciclo_base_folgas' somente se houver conflito de escreventes que assinam no mesmo setor ou desbalanceamento de efetivo.
-   - Priorize escalar para 'alocacoes_mensais_recomendadas' (status 'ASSISTENCIA') os colaboradores habilitados que tiveram MENOS desgastes/assistências no mês anterior, distribuindo o apoio intersetorial de forma equilibrada ao longo das semanas de ${targetMonthSchedule.month_label}.
+1. CONTINUIDADE DO MÊS ANTERIOR E DISTRIBUIÇÃO JUSTA DE SEGUNDA A SÁBADO ('folgas_primeira_semana_mes'):
+   - Verifique em 'historico_mes_anterior_por_colaborador' a 'sequencia_folgas_semanas_mes_anterior', 'folga_na_ultima_semana_do_mes_anterior' e 'folga_esperada_1a_semana_index'.
+   - Defina em 'folgas_primeira_semana_mes' o 'dia_folga_primeira_semana_mes' (0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado) para a 1ª semana de ${targetMonthSchedule.month_label} — o sistema avançará automaticamente +1 dia em cada semana seguinte do mês (Seg → Ter → Qua → Qui → Sex → Sáb → Seg).
+   - Espalhe as folgas dos colegas do mesmo setor pelos 6 dias (Segunda a Sábado) para nunca desfalcar nenhum setor e dar continuidade justa sem repetir folgas consecutivas.
+   - Priorize escalar para 'alocacoes_mensais_recomendadas' (status 'ASSISTENCIA') os colaboradores habilitados que tiveram MENOS assistências no mês anterior.
 
-2. ORDEM DE PRIORIDADE NA AJUDA INTERSETORIAL:
+2. RESPEITO ABSOLUTO A FÉRIAS E FERIADOS:
+   - Em 'semanas_do_mes_alvo', observe TODOS os dias listados em 'feriados_fechados' e TODOS os dias em 'colaboradores_em_ferias' ('dias_ferias', incluindo férias parciais no meio da semana).
+   - NUNCA gere alocações de trabalho ou assistência em dias de feriado (serventia fechada) ou para colaboradores nos dias em que estiverem de férias. Quando alguém estiver de férias, reforce a cobertura do setor dela com quem estiver ativo.
+
+3. ORDEM DE PRIORIDADE NA AJUDA INTERSETORIAL:
    - Cada colaborador possui 'setores_assistencia_por_ordem_prioridade' (1ª Ajuda, 2ª Ajuda, 3ª Ajuda...).
-   - Sempre que precisar alocar um colaborador em assistência para cobrir outro setor, respeite a ordem de prioridade cadastrada para ele (priorize escalar quem tem aquele setor como 1ª Ajuda antes de quem tem como 2ª ou 3ª Ajuda) e cite na justificativa a prioridade utilizada (ex.: "1ª ajuda de Mateus em Procuração").
+   - Sempre que precisar alocar um colaborador em assistência para cobrir outro setor, respeite a ordem de prioridade cadastrada (escale primeiro quem tem aquele setor como 1ª Ajuda antes de 2ª ou 3ª Ajuda) e cite a prioridade na justificativa.
 
-3. REGRA OBRIGATÓRIA DE ASSINATURA (PRIORIDADE MÁXIMA):
-   - Todo setor com 'exige_escrevente_que_assina: true' DEVE ter pelo menos 1 colaborador com 'assina_pelo_setor: true' trabalhando em TODOS os dias abertos de todas as semanas do mês (${targetMonthSchedule.month_label}).
-
-4. FERIADOS E FÉRIAS:
-   - Não gere alocações de trabalho ou assistência nos dias listados em 'feriados_fechados' ou para colaboradores em férias na respectiva semana.
+4. REGRA OBRIGATÓRIA DE ASSINATURA (PRIORIDADE MÁXIMA):
+   - Todo setor com 'exige_escrevente_que_assina: true' DEVE ter pelo menos 1 colaborador com 'assina_pelo_setor: true' trabalhando em TODOS os dias abertos de todas as semanas de ${targetMonthSchedule.month_label}.
 
 5. DUPLAS DE FOLGA CONJUNTA:
-   - Mantenha colaboradores com 'par_folga_conjunta_id' com o mesmo 'base_day_off_index' sempre que isso não deixe um setor sem escrevente que assina.
+   - Mantenha colaboradores com 'par_folga_conjunta_id' com o mesmo 'dia_folga_primeira_semana_mes' sempre que isso não deixe um setor sem escrevente que assina.
 
-6. Forneça um diagnóstico mensal detalhando explicitamente como o histórico de ${prevMonthSchedule.month_label} e a ordem de prioridade nos setores de auxílio foram considerados para montar ${targetMonthSchedule.month_label}.
+6. Forneça um diagnóstico mensal detalhando como o histórico de ${prevMonthSchedule.month_label}, a rotação de folgas Segunda–Sábado, as férias, os feriados e a ordem de prioridade de ajuda foram respeitados.
 
 Dados Operacionais:
 ${JSON.stringify(promptContext, null, 2)}`;
@@ -2486,30 +2726,30 @@ ${JSON.stringify(promptContext, null, 2)}`;
         },
         analise_continuidade_mes_anterior: {
           type: Type.STRING,
-          description: 'Explicação clara de como a escala e o histórico do mês anterior foram considerados para dar continuidade justa neste mês.',
+          description: 'Explicação clara de como a escala e o histórico do mês anterior foram considerados para distribuir as folgas de Segunda a Sábado neste mês.',
         },
         nivel_risco_mensal: {
           type: Type.STRING,
           description: 'BAIXO, MODERADO ou ALTO',
         },
-        ciclo_base_folgas: {
+        folgas_primeira_semana_mes: {
           type: Type.ARRAY,
-          description: 'Dia base de folga (0=Segunda a 5=Sábado) calibrado para cada colaborador.',
+          description: 'Dia de folga (0=Segunda a 5=Sábado) na 1ª semana do mês alvo para cada colaborador (as semanas seguintes do mês avançam +1 dia automaticamente).',
           items: {
             type: Type.OBJECT,
             properties: {
               employee_id: { type: Type.INTEGER },
-              base_day_off_index: {
+              dia_folga_primeira_semana_mes: {
                 type: Type.INTEGER,
                 description: '0=Segunda, 1=Terça, 2=Quarta, 3=Quinta, 4=Sexta, 5=Sábado',
               },
             },
-            required: ['employee_id', 'base_day_off_index'],
+            required: ['employee_id', 'dia_folga_primeira_semana_mes'],
           },
         },
         alocacoes_mensais_recomendadas: {
           type: Type.ARRAY,
-          description: 'Alocações de assistência intersetorial recomendadas para as semanas do mês selecionado.',
+          description: 'Alocações de assistência intersetorial recomendadas para as semanas do mês selecionado (nunca em feriados ou férias).',
           items: {
             type: Type.OBJECT,
             properties: {
@@ -2545,7 +2785,7 @@ ${JSON.stringify(promptContext, null, 2)}`;
         'resumo_executivo',
         'analise_continuidade_mes_anterior',
         'nivel_risco_mensal',
-        'ciclo_base_folgas',
+        'folgas_primeira_semana_mes',
         'alocacoes_mensais_recomendadas',
         'analise_duplas_e_ferias',
         'dicas_operacionais',
@@ -2608,15 +2848,20 @@ ${JSON.stringify(promptContext, null, 2)}`;
     const validEmpIds = new Set(employees.map((e) => e.id));
     const validSecIds = new Set(sectors.map((s) => s.id));
     const validWeekStarts = new Set(targetMonthSchedule.weeks.map((w) => w.week_start));
+    const firstWeekOffset = targetMonthSchedule.weeks[0]?.schedule.week_offset ?? 0;
 
     const applyMonthTx = db.transaction(() => {
-      if (Array.isArray(parsed.ciclo_base_folgas) && parsed.ciclo_base_folgas.length > 0) {
+      const folgasMonthList = Array.isArray(parsed.folgas_primeira_semana_mes)
+        ? parsed.folgas_primeira_semana_mes
+        : [];
+      if (folgasMonthList.length > 0) {
         const updateBaseDay = db.prepare('UPDATE employees SET base_day_off_index = ? WHERE id = ?');
-        for (const item of parsed.ciclo_base_folgas) {
+        for (const item of folgasMonthList) {
           const empId = Number(item.employee_id);
-          const dayIdx = Number(item.base_day_off_index);
-          if (validEmpIds.has(empId) && Number.isInteger(dayIdx) && dayIdx >= 0 && dayIdx <= 5) {
-            updateBaseDay.run(dayIdx, empId);
+          const firstWkDayOff = Number(item.dia_folga_primeira_semana_mes);
+          if (validEmpIds.has(empId) && Number.isInteger(firstWkDayOff) && firstWkDayOff >= 0 && firstWkDayOff <= 5) {
+            const calibratedBase = (((firstWkDayOff - firstWeekOffset) % 6) + 6) % 6;
+            updateBaseDay.run(calibratedBase, empId);
           }
         }
       }

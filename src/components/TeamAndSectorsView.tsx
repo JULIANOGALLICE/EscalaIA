@@ -78,6 +78,10 @@ export const TeamAndSectorsView: React.FC<TeamAndSectorsViewProps> = ({
 
   const sectorMap = useMemo(() => new Map(sectors.map((s) => [s.id, s])), [sectors]);
   const employeeMap = useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
+  const sortedEmployees = useMemo(
+    () => [...employees].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' })),
+    [employees]
+  );
 
   const toggleSecondarySector = (secId: number) => {
     if (secId === empPrimarySector) return;
@@ -574,7 +578,7 @@ export const TeamAndSectorsView: React.FC<TeamAndSectorsViewProps> = ({
                   className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
                 >
                   <option value="">Sem preferência de dupla</option>
-                  {employees
+                  {sortedEmployees
                     .filter((e) => e.id !== editingEmpId)
                     .map((e) => (
                       <option key={e.id} value={e.id}>
@@ -793,15 +797,15 @@ export const TeamAndSectorsView: React.FC<TeamAndSectorsViewProps> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
           <div>
             <h2 className="text-base font-bold text-slate-900">
-              Pessoas Cadastradas no Cartório ({employees.length})
+              Pessoas Cadastradas no Cartório ({sortedEmployees.length})
             </h2>
             <p className="text-xs text-slate-500">
-              Confira os colaboradores cadastrados, o setor titular, os setores onde podem prestar assistência e as duplas de folga.
+              Listagem em ordem alfabética (A–Z) com setor titular, ordem de prioridade nos setores de auxílio e duplas de folga.
             </p>
           </div>
         </div>
 
-        {employees.length === 0 ? (
+        {sortedEmployees.length === 0 ? (
           <div className="p-8 text-center text-xs text-slate-500">
             Nenhuma pessoa cadastrada ainda. Utilize o formulário "1. Cadastrar Pessoa na Equipe" acima para adicionar os colaboradores do cartório.
           </div>
@@ -810,7 +814,7 @@ export const TeamAndSectorsView: React.FC<TeamAndSectorsViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-3 px-4">Nome da Pessoa</th>
+                  <th className="py-3 px-4">Nome da Pessoa (A–Z)</th>
                   <th className="py-3 px-4">Setor Principal (Titular)</th>
                   <th className="py-3 px-4">Setores de Auxílio (Ordem de Prioridade)</th>
                   <th className="py-3 px-4">Dia Base no Ciclo</th>
@@ -819,7 +823,7 @@ export const TeamAndSectorsView: React.FC<TeamAndSectorsViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 text-xs">
-                {employees.map((emp) => {
+                {sortedEmployees.map((emp) => {
                   const priSec = sectorMap.get(emp.primary_sector_id);
                   const partner = emp.paired_employee_id ? employeeMap.get(emp.paired_employee_id) : null;
                   return (

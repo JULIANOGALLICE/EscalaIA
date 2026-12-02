@@ -8,6 +8,8 @@ import {
   DayIndex,
 } from '../types';
 import { MonthlyScheduleView } from './MonthlyScheduleView';
+import { SectorDragDropBoard } from './SectorDragDropBoard';
+import { ClearScheduleModal, ClearScheduleScope } from './ClearScheduleModal';
 import {
   Sparkles,
   RotateCcw,
@@ -32,9 +34,11 @@ import {
   ChevronUp,
   AlertTriangle,
   CheckCircle2,
+  Columns3,
+  Trash2,
 } from 'lucide-react';
 
-type BoardPeriodMode = 'SEMANAL' | 'MENSAL';
+type BoardPeriodMode = 'SEMANAL' | 'ARRASTAR' | 'MENSAL';
 type WeeklyEditTool = 'DETAIL' | 'PAINT_OFF' | 'PAINT_WORK' | 'PAINT_ASSIST' | 'PAINT_RESET' | 'SWAP_2_CLICKS';
 
 interface UndoEntry {
@@ -109,8 +113,11 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
   const [cellNote, setCellNote] = useState<string>('');
   const [savingCell, setSavingCell] = useState(false);
 
+  const [clearModalOpen, setClearModalOpen] = useState<boolean>(false);
+  const [clearModalScope, setClearModalScope] = useState<ClearScheduleScope>('SEMANAL');
+
   const [customAiGoal, setCustomAiGoal] = useState(
-    'Definir as folgas iniciais (Seg a Sáb) para garantir pelo menos 1 escrevente que assina por dia em cada setor, equilibrar efetivo com assistências e manter duplas juntas.'
+    'Respeitar rigorosamente férias e feriados, observar as escalas das semanas anteriores para distribuir as folgas corretamente de segunda a sábado, garantir pelo menos 1 escrevente que assina por dia em cada setor e equilibrar assistências respeitando a ordem de prioridade.'
   );
 
   useEffect(() => {
@@ -569,17 +576,21 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
             {cartorioName} · Montagem Interativa de Escala
           </div>
           <h1 className="text-xl font-bold text-slate-900 font-display mt-0.5">
-            {periodMode === 'SEMANAL' ? 'Montador da Escala Semanal' : 'Montador da Escala Mensal'}
+            {periodMode === 'SEMANAL'
+              ? 'Montador da Escala Semanal'
+              : periodMode === 'ARRASTAR'
+                ? 'Escala por Setor (Arrastar e Soltar)'
+                : 'Montador da Escala Mensal'}
           </h1>
         </div>
 
         {/* Commercial Segmented Period Mode Toggle */}
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+          <div className="inline-flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
               type="button"
               onClick={() => setPeriodMode('SEMANAL')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 periodMode === 'SEMANAL'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -590,8 +601,20 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setPeriodMode('ARRASTAR')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                periodMode === 'ARRASTAR'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Columns3 className="w-3.5 h-3.5" />
+              Arrastar por Setor
+            </button>
+            <button
+              type="button"
               onClick={() => setPeriodMode('MENSAL')}
-              className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 periodMode === 'MENSAL'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -619,6 +642,26 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
         </div>
       </div>
 
+      {/* Feedback Toast for Drag-and-Drop Mode */}
+      {periodMode === 'ARRASTAR' && feedbackToast && (
+        <div
+          className={`px-4 py-2.5 rounded-lg border text-xs font-medium flex items-center justify-between gap-2 no-print ${
+            feedbackToast.type === 'error'
+              ? 'bg-rose-50 border-rose-200 text-rose-800'
+              : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+          }`}
+        >
+          <span>{feedbackToast.text}</span>
+          <button
+            type="button"
+            onClick={() => setFeedbackToast(null)}
+            className="p-0.5 opacity-70 hover:opacity-100"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* MONTHLY MODE */}
       {periodMode === 'MENSAL' ? (
         <MonthlyScheduleView
@@ -634,6 +677,23 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
           }}
           onRequireAuth={onRequireAuth}
           onDataChanged={onRefresh}
+        />
+      ) : periodMode === 'ARRASTAR' ? (
+        <SectorDragDropBoard
+          cartorioName={cartorioName}
+          sectors={sectors}
+          employees={employees}
+          schedule={schedule}
+          isAdminUnlocked={isAdminUnlocked}
+          adminPassword={adminPassword}
+          onChangeWeek={onChangeWeek}
+          onRequireAuth={onRequireAuth}
+          onRefresh={onRefresh}
+          onNotify={showToast}
+          onOpenClearModal={() => {
+            setClearModalScope('SEMANAL');
+            setClearModalOpen(true);
+          }}
         />
       ) : (
         /* WEEKLY MODE */
@@ -1111,6 +1171,20 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     Restaurar Ciclo
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setClearModalScope('SEMANAL');
+                      setClearModalOpen(true);
+                    }}
+                    title="Limpar escala semanal, mensal, por período ou total"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Limpar Escala
                   </button>
 
                   <button
@@ -1865,6 +1939,23 @@ export const AdminWeeklyBoard: React.FC<AdminWeeklyBoardProps> = ({
           )}
         </>
       )}
+
+      {/* Clear Schedule Modal (Semanal, Mensal, Por Período, Total) */}
+      <ClearScheduleModal
+        isOpen={clearModalOpen}
+        onClose={() => setClearModalOpen(false)}
+        initialScope={clearModalScope}
+        currentWeekStart={schedule.week_start}
+        currentWeekEnd={schedule.week_end}
+        adminPassword={adminPassword}
+        isAdminUnlocked={isAdminUnlocked}
+        onRequireAuth={onRequireAuth}
+        onCleared={(msg) => {
+          setUndoStack([]);
+          showToast(msg, 'info');
+          onRefresh();
+        }}
+      />
     </div>
   );
 };

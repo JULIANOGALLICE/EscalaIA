@@ -6,6 +6,7 @@ import {
   DailyAssignment,
   DAY_SHORT_NAMES,
 } from '../types';
+import { ClearScheduleModal } from './ClearScheduleModal';
 import {
   ChevronLeft,
   ChevronRight,
@@ -23,6 +24,7 @@ import {
   Sparkles,
   Lock,
   History,
+  Trash2,
 } from 'lucide-react';
 
 type MonthEditTool = 'DETAIL' | 'PAINT_OFF' | 'PAINT_WORK' | 'PAINT_ASSIST' | 'PAINT_RESET';
@@ -67,10 +69,11 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
   const [aiMonthLoading, setAiMonthLoading] = useState<boolean>(false);
   const [considerPrevMonth, setConsiderPrevMonth] = useState<boolean>(true);
   const [customMonthAiGoal, setCustomMonthAiGoal] = useState<string>(
-    'Dar continuidade ao ciclo do mês anterior (Seg → Sáb), equilibrar quem mais prestou assistência no mês passado, garantir 1 escrevente que assina por setor e manter as duplas folgando juntas.'
+    'Respeitar férias e feriados, dar continuidade ao histórico do mês anterior distribuindo as folgas corretamente de segunda a sábado, equilibrar assistências pela ordem de prioridade e garantir 1 escrevente que assina por setor.'
   );
   const [aiMonthReport, setAiMonthReport] = useState<any | null>(null);
   const [prevMonthSummary, setPrevMonthSummary] = useState<any | null>(null);
+  const [clearModalOpen, setClearModalOpen] = useState<boolean>(false);
 
   // Filters & Layout
   const [searchTerm, setSearchTerm] = useState<string>('');
@@ -511,6 +514,15 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setClearModalOpen(true)}
+              title="Limpar escala mensal, semanal, por período ou total"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Limpar Escala
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -1419,6 +1431,24 @@ export const MonthlyScheduleView: React.FC<MonthlyScheduleViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Clear Schedule Modal (pre-selected to MENSAL for active month/year) */}
+      <ClearScheduleModal
+        isOpen={clearModalOpen}
+        onClose={() => setClearModalOpen(false)}
+        initialScope="MENSAL"
+        currentWeekStart={initialWeekStart}
+        currentYear={year}
+        currentMonth={month}
+        adminPassword={adminPassword}
+        isAdminUnlocked={isAdminUnlocked}
+        onRequireAuth={onRequireAuth}
+        onCleared={(msg) => {
+          showToast(msg);
+          fetchMonthSchedule(year, month);
+          onDataChanged();
+        }}
+      />
     </div>
   );
 };
